@@ -2,7 +2,7 @@ using Gtk;
 
 namespace Singularity.Apps.Printers {
 
-    public class PrintersApp : Singularity.Application, Singularity.Migration.Migratable {
+    public class PrintersApp : Singularity.Application, Singularity.Migration.Migratable, Singularity.Startup.Bootable {
         private Print.PrintMonitor monitor;
         private Gee.HashMap<string, QueueWindow> windows = new Gee.HashMap<string, QueueWindow> ();
         private Gee.HashMap<string, Print.Printer> known = new Gee.HashMap<string, Print.Printer> ();
@@ -79,7 +79,30 @@ namespace Singularity.Apps.Printers {
             base.shutdown ();
         }
 
-        public override void activate () {
+        public Singularity.Startup.Plan build_plan (Singularity.Startup.Request request) {
+            var plan = new Singularity.Startup.Plan ();
+            plan.version = "printers-1";
+            if (request.kind == Singularity.Startup.RequestKind.SERVICE) {
+                plan.main ("ready", Singularity.Startup.Category.PREPARE, (c) => {})
+                    .reaches (Singularity.Startup.Milestone.SHELL_READY)
+                    .reaches (Singularity.Startup.Milestone.CONTENT_READY)
+                    .reaches (Singularity.Startup.Milestone.INTERACTIVE);
+                return plan;
+            }
+            plan.main ("window", Singularity.Startup.Category.SHELL, (c) => {
+                show_window ();
+                c.window = get_active_window ();
+            }).reaches (Singularity.Startup.Milestone.SHELL_READY)
+              .reaches (Singularity.Startup.Milestone.CONTENT_READY)
+              .reaches (Singularity.Startup.Milestone.INTERACTIVE);
+            return plan;
+        }
+
+        public void handle_request (Singularity.Startup.Request request) {
+            show_window ();
+        }
+
+        private void show_window () {
             if (background) {
                 background = false;
                 if (!held_background) {
