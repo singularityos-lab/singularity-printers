@@ -4,7 +4,7 @@ using Singularity.Widgets;
 namespace Singularity.Apps.Printers {
 
     public class QueueWindow : Singularity.Widgets.Window {
-        private string printer_name;
+        public string printer_name { get; private set; }
         private Print.PrinterBackend backend;
         private Print.Printer? printer;
         private Stack stack;

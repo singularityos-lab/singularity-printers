@@ -2,7 +2,7 @@ using Gtk;
 
 namespace Singularity.Apps.Printers {
 
-    public class PrintersApp : Singularity.Application {
+    public class PrintersApp : Singularity.Application, Singularity.Migration.Migratable {
         private Print.PrintMonitor monitor;
         private Gee.HashMap<string, QueueWindow> windows = new Gee.HashMap<string, QueueWindow> ();
         private Gee.HashMap<string, Print.Printer> known = new Gee.HashMap<string, Print.Printer> ();
@@ -108,12 +108,49 @@ namespace Singularity.Apps.Printers {
                 return;
             }
             var w = new QueueWindow (this, name);
+            adopt (name, w);
+            w.present ();
+        }
+
+        private void adopt (string name, QueueWindow w) {
             windows[name] = w;
             w.close_request.connect (() => {
-                windows.unset (name);
+                if (windows[name] == w) windows.unset (name);
                 return false;
             });
-            w.present ();
+        }
+
+        public Variant save_model () {
+            return new VariantDict ().end ();
+        }
+
+        public async void restore_model (Variant model) throws Error {
+        }
+
+        public string window_kind (Gtk.Window w) {
+            return (w is QueueWindow) ? "queue" : "";
+        }
+
+        public Variant save_window (Gtk.Window w) {
+            string name = "";
+            foreach (var entry in windows.entries) {
+                if (entry.value == w) name = entry.key;
+            }
+            var d = new VariantDict ();
+            d.insert_value ("queue", new Variant.string (name));
+            d.insert_value ("printer", new Variant.string (((QueueWindow) w).printer_name));
+            return d.end ();
+        }
+
+        public async Gtk.Window? rebuild_window (string kind, Variant data) throws Error {
+            if (kind != "queue") return null;
+            var d = new VariantDict (data);
+            string name = (d.lookup_value ("queue", VariantType.STRING) ?? new Variant.string ("")).get_string ();
+            string printer = (d.lookup_value ("printer", VariantType.STRING) ?? new Variant.string (name)).get_string ();
+            if (windows.has_key (name)) windows[name].destroy ();
+            var w = new QueueWindow (this, printer);
+            adopt (name, w);
+            return w;
         }
 
         private string display_name (string printer) {
