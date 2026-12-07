@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 
 namespace Singularity.Apps.Printers {
 
@@ -150,11 +150,11 @@ namespace Singularity.Apps.Printers {
         public async void restore_model (Variant model) throws Error {
         }
 
-        public string window_kind (Gtk.Window w) {
+        public string window_kind (Sit.Window w) {
             return (w is QueueWindow) ? "queue" : "";
         }
 
-        public Variant save_window (Gtk.Window w) {
+        public Variant save_window (Sit.Window w) {
             string name = "";
             foreach (var entry in windows.entries) {
                 if (entry.value == w) name = entry.key;
@@ -165,7 +165,7 @@ namespace Singularity.Apps.Printers {
             return d.end ();
         }
 
-        public async Gtk.Window? rebuild_window (string kind, Variant data) throws Error {
+        public async Sit.Window? rebuild_window (string kind, Variant data) throws Error {
             if (kind != "queue") return null;
             var d = new VariantDict (data);
             string name = (d.lookup_value ("queue", VariantType.STRING) ?? new Variant.string ("")).get_string ();
