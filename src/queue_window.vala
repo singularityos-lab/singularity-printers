@@ -97,8 +97,8 @@ namespace Singularity.Apps.Printers {
             inks_row.activatable = false;
             inks_row.child = holder;
             supplies_group.add_row (inks_row);
-            no_levels_row = new ActionRow (_("Levels Appear After the First Job"),
-                _("The printer reports its ink or toner once it has printed something."), "printer-symbolic");
+            no_levels_row = new ActionRow (_("No Levels Yet"),
+                _("The printer reports ink or toner after its first job."), "printer-symbolic");
             no_levels_row.activatable = false;
             no_levels_row.visible = false;
             supplies_group.add_row (no_levels_row);
@@ -230,8 +230,8 @@ namespace Singularity.Apps.Printers {
             if (p == null) {
                 loading = false;
                 missing.description = printer_name != ""
-                    ? _("“%s” is no longer set up on this computer.").printf (printer_name.replace ("_", " "))
-                    : _("No printer is set up yet. Add one in Settings.");
+                    ? _("“%s” was removed from this computer.").printf (printer_name.replace ("_", " "))
+                    : _("No printers. Add one in Settings.");
                 stack.visible_child_name = "missing";
                 return;
             }
@@ -273,19 +273,19 @@ namespace Singularity.Apps.Printers {
             if (p.offline) {
                 state_banner.style = BannerStyle.WARNING;
                 state_banner.icon_name = "network-offline-symbolic";
-                state_banner.title = _("Printer offline. Nothing answers at %s. Check that it is turned on and connected; waiting documents print when it is back.").printf (p.device_uri);
+                state_banner.title = _("Printer offline: no reply from %s. Check that it is on and connected. Queued documents print when it returns.").printf (p.device_uri);
                 state_banner.button_label = _("Check Again");
                 state_banner.visible = true;
             } else if (paused) {
                 state_banner.style = BannerStyle.INFO;
                 state_banner.icon_name = "media-playback-pause-symbolic";
-                state_banner.title = _("Printing is paused. Documents wait in the queue until you resume.");
+                state_banner.title = _("Printing paused. Documents stay queued until you resume.");
                 if (backend.can (Print.BackendFeature.PAUSE)) state_banner.button_label = _("Resume");
                 state_banner.visible = true;
             } else if (p.attention_reason () != null) {
                 state_banner.style = BannerStyle.ERROR;
                 state_banner.icon_name = "dialog-warning-symbolic";
-                state_banner.title = _("%s. Fix it on the printer and printing continues by itself.").printf (p.attention_reason ());
+                state_banner.title = _("%s. Printing resumes once fixed on the printer.").printf (p.attention_reason ());
                 state_banner.visible = true;
             } else {
                 state_banner.visible = false;
@@ -309,7 +309,7 @@ namespace Singularity.Apps.Printers {
                 queue_group.clear ();
                 if (active.size == 0) {
                     var empty = new ActionRow (_("Nothing Waiting"),
-                        _("Documents you print appear here until they are done"), "document-print-symbolic");
+                        _("No documents printing"), "document-print-symbolic");
                     empty.activatable = false;
                     queue_group.add_row (empty);
                 }
@@ -333,7 +333,7 @@ namespace Singularity.Apps.Printers {
             history_group.clear ();
             if (done.size == 0) {
                 var empty = new ActionRow (_("Nothing Printed Yet"),
-                    _("Finished and cancelled documents are listed here"), "document-open-recent-symbolic");
+                    _("No finished or cancelled documents"), "document-open-recent-symbolic");
                 empty.activatable = false;
                 history_group.add_row (empty);
                 return;

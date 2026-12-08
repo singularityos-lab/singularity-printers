@@ -245,7 +245,7 @@ namespace Singularity.Apps.Printers {
             bool urgent = p.attention_reason () != null;
             var n = new GLib.Notification (urgent ? _("%s Needs Attention").printf (p.display_name)
                                                   : _("%s Is Running Low").printf (p.display_name));
-            n.set_body (urgent ? _("%s. Fix it on the printer and printing continues by itself.").printf (reason)
+            n.set_body (urgent ? _("%s. Printing resumes once fixed on the printer.").printf (reason)
                                : _("%s. Replace it soon to keep printing.").printf (reason));
             n.set_icon (new ThemedIcon (p.icon_name));
             n.set_priority (urgent ? NotificationPriority.HIGH : NotificationPriority.NORMAL);
@@ -283,7 +283,7 @@ namespace Singularity.Apps.Printers {
                 if (r.has_prefix ("document-format")) return _("The printer cannot print this kind of document");
                 if (r.has_prefix ("document-password") || r.has_prefix ("document-access")) return _("The document is protected");
                 if (r.has_prefix ("job-canceled-at-device")) return _("Cancelled on the printer");
-                if (r.has_prefix ("aborted-by-system")) return _("The print service stopped the job");
+                if (r.has_prefix ("aborted-by-system")) return _("Print service stopped the job");
                 return Print.Options.humanize (r);
             }
             return _("The printer did not finish the document");
