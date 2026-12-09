@@ -42,7 +42,7 @@ namespace Singularity.Apps.Printers {
 
         protected override void startup () {
             base.startup ();
-            notified_path = Path.build_filename (Environment.get_user_state_dir (), "singularity", "printers-notified.ini");
+            notified_path = GLib.Path.build_filename (Environment.get_user_state_dir (), "singularity", "printers-notified.ini");
             try {
                 notified.load_from_file (notified_path, KeyFileFlags.NONE);
             } catch (Error e) {
@@ -228,7 +228,7 @@ namespace Singularity.Apps.Printers {
 
         private void save_notified () {
             try {
-                DirUtils.create_with_parents (Path.get_dirname (notified_path), 0700);
+                DirUtils.create_with_parents (GLib.Path.get_dirname (notified_path), 0700);
                 notified.save_to_file (notified_path);
             } catch (Error e) {
                 warning ("printers: %s", e.message);
@@ -295,7 +295,7 @@ namespace Singularity.Apps.Printers {
         string locale_dir = "/usr/share/locale";
         try {
             string exe = FileUtils.read_link ("/proc/self/exe");
-            locale_dir = Path.build_filename (Path.get_dirname (Path.get_dirname (exe)), "share", "locale");
+            locale_dir = GLib.Path.build_filename (GLib.Path.get_dirname (GLib.Path.get_dirname (exe)), "share", "locale");
         } catch (Error e) {
         }
         Intl.bindtextdomain ("singularity-printers", locale_dir);
