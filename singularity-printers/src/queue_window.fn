@@ -1,0 +1,760 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sinty.print as print
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+struct queueState {
+    name String
+    printer Option<print.Printer>
+    card Option<print.PrinterCard>
+    queueSignature String
+    historySignature String
+    refreshId u32
+    loading bool
+    deviceMarkers col.Map<col.Vec<print.Marker>>
+    markersChecked i64
+    reachChecked i64
+    unreachable bool
+    probing bool
+}
+
+@threadlocal
+var queueStates col.Map<queueState> = col.NewMap<queueState>()
+
+fn seeQueue(id u64, look fn(queueState) void) void {
+    const key = format.U64(id)
+    queueStates.With(fn(table col.Map<queueState>) void capture(key, look) { discard table.Visit(key, look) })
+}
+
+fn editQueue(id u64, change fn(&queueState) void) void {
+    const key = format.U64(id)
+    queueStates.Edit(fn(&table col.Map<queueState>) void capture(key, change) {
+        discard table.Edit(key, change)
+    })
+}
+
+/// Shows one printer: its state, the documents waiting, its supplies and the recent documents.
+struct QueueWindow {
+    Id u64
+    Shell sinty.AppWindow
+    stack sit.Stack
+    missing sinty.StatusPage
+    headerBox sit.Box
+    stateBanner sinty.Banner
+    errorBanner sinty.Banner
+    inks print.InkLevels
+    inksRow sit.ListBoxRow
+    noLevelsRow sinty.ActionRow
+    lowRow sinty.ActionRow
+    queueGroup sinty.PreferencesGroup
+    historyGroup Option<sinty.PreferencesGroup>
+    pauseBubble Option<sit.Button>
+
+    fn PrinterName(self) String {
+        var name = ""
+        editQueue(self.Id, fn(&state queueState) void capture(&name) { name = text.Copy(state.name) })
+        name
+    }
+
+    fn printer(self) Option<print.Printer> {
+        var found Option<print.Printer> = .None
+        seeQueue(self.Id, fn(state queueState) void capture(&found) {
+            found = sinty.CloneOption<print.Printer>(state.printer, fn(printer print.Printer) print.Printer { printer.Clone() })
+        })
+        found
+    }
+
+    fn paused(self) Option<bool> {
+        const printer = self.printer() else { return .None }
+        .Some(isPaused(printer))
+    }
+
+    fn startRefresh(self) void {
+        self.refresh()
+        var running = false
+        editQueue(self.Id, fn(&state queueState) void capture(&running) { running = state.refreshId != 0 })
+        if running return
+        const window = self.share()
+        const timer = sit.AddTimeoutSeconds(0, 2, fn() bool capture(window) {
+            window.refresh()
+            true
+        })
+        editQueue(self.Id, fn(&state queueState) void capture(timer) { state.refreshId = timer })
+    }
+
+    fn share(self) QueueWindow {
+        QueueWindow {
+            Id = self.Id
+            Shell = self.Shell
+            stack = self.stack
+            missing = self.missing
+            headerBox = self.headerBox
+            stateBanner = self.stateBanner
+            errorBanner = self.errorBanner
+            inks = self.inks
+            inksRow = self.inksRow
+            noLevelsRow = self.noLevelsRow
+            lowRow = self.lowRow
+            queueGroup = self.queueGroup
+            historyGroup = self.historyGroup
+            pauseBubble = self.pauseBubble
+        }
+    }
+
+    fn stopRefresh(self) void {
+        var timer u32 = 0
+        editQueue(self.Id, fn(&state queueState) void capture(&timer) {
+            timer = state.refreshId
+            state.refreshId = 0
+        })
+        if timer != 0 { discard sit.RemoveSource(timer) }
+    }
+
+    fn openSettings(self) void {
+        const window = self.share()
+        const bus = sinty.SessionBus() else { return }
+        bus.Call("dev.sinty.desktop", "/dev/sinty/Shell", "dev.sinty.Shell", "OpenSettings",
+            sinty.VariantTuple1(sinty.VariantText("printers")), -1,
+            fn(reply Option<sinty.Variant>, problem String) void capture(window) {
+                if reply.IsNone() { window.showMessage(problem) }
+            })
+    }
+
+    fn showMessage(self, message String) void {
+        self.errorBanner.SetTitle(message)
+        self.errorBanner.AsWidget().SetVisible(true)
+    }
+
+    fn showError(self, problem print.PrintError) void {
+        match problem.Kind {
+            NotAuthorized: self.showMessage(i18n.Fill1(i18n.Tr("Only administrators can change printers. %s"), problem.Message))
+            _: self.showMessage(problem.Message)
+        }
+    }
+
+    fn showMissing(self, description String) void {
+        editQueue(self.Id, fn(&state queueState) void { state.loading = false })
+        self.missing.SetDescription(description)
+        self.stack.SetVisibleChildName("missing")
+    }
+
+    fn refresh(self) void {
+        var busy = false
+        var name = ""
+        editQueue(self.Id, fn(&state queueState) void capture(&busy, &name) {
+            busy = state.loading
+            state.loading = true
+            name = text.Copy(state.name)
+        })
+        if busy return
+        const window = self.share()
+        const queued = sinty.RunWithResult<Result<Option<print.Printer>, print.PrintError>>(
+            fn() Result<Option<print.Printer>, print.PrintError> capture($name) { readPrinter(name) },
+            fn(outcome Result<Option<print.Printer>, print.PrintError>) void capture(window) {
+                match outcome {
+                    Ok(found): {
+                        match found {
+                            Some(printer): {
+                                window.setName(printer.Name)
+                                window.fillMarkers(printer)
+                            }
+                            None: window.showGone()
+                        }
+                    }
+                    Err(problem): window.showMissing(problem.Message)
+                }
+            })
+        if !queued { editQueue(self.Id, fn(&state queueState) void { state.loading = false }) }
+    }
+
+    fn setName(self, name String) void {
+        editQueue(self.Id, fn(&state queueState) void capture(name) {
+            if state.name == "" { state.name = text.Copy(name) }
+        })
+    }
+
+    fn showGone(self) void {
+        const name = self.PrinterName()
+        if name == "" {
+            self.showMissing(i18n.Tr("No printers. Add one in Settings."))
+            return
+        }
+        self.showMissing(i18n.Fill1(i18n.Tr("“%s” was removed from this computer."), texts.Replace(name, "_", " ")))
+    }
+
+    fn fillMarkers(self, printer print.Printer) void {
+        if printer.Markers.Len() > 0 || printer.DeviceUri == "" {
+            self.showPrinter(printer)
+            return
+        }
+        const now = gio.GetMonotonicTime()
+        var recent = false
+        var kept = printer.Clone()
+        editQueue(self.Id, fn(&state queueState) void capture(now, &recent, &kept) {
+            recent = now - state.markersChecked < 60000000
+            if !recent {
+                state.markersChecked = now
+                return
+            }
+            const uri = text.Copy(kept.DeviceUri)
+            discard state.deviceMarkers.Visit(uri, fn(markers col.Vec<print.Marker>) void capture(&kept) {
+                kept.Markers = col.CloneVec(markers)
+            })
+        })
+        if recent {
+            self.showPrinter(kept)
+            return
+        }
+        const window = self.share()
+        const queued = sinty.RunWithResult<print.Printer>(
+            fn() print.Printer capture($kept) {
+                var filled = kept.Clone()
+                print.FillMarkers(&filled)
+                filled
+            },
+            fn(filled print.Printer) void capture(window) {
+                if filled.Markers.Len() > 0 {
+                    editQueue(window.Id, fn(&state queueState) void capture(filled) {
+                        state.deviceMarkers.Set(filled.DeviceUri, col.CloneVec(filled.Markers))
+                    })
+                }
+                window.showPrinter(filled)
+            })
+        if !queued { editQueue(self.Id, fn(&state queueState) void { state.loading = false }) }
+    }
+
+    fn markReachability(self, &printer print.Printer) void {
+        const uri = text.Copy(printer.DeviceUri)
+        if printer.Offline() || !(text.StartsWith(uri, "ipp://") || text.StartsWith(uri, "ipps://")) return
+        if printer.State != 4 || printer.StateMessage == "" return
+        const now = gio.GetMonotonicTime()
+        var unreachable = false
+        var wait = false
+        editQueue(self.Id, fn(&state queueState) void capture(now, &unreachable, &wait) {
+            unreachable = state.unreachable
+            wait = state.probing || now - state.reachChecked < 20000000
+            if wait return
+            state.probing = true
+            state.reachChecked = now
+        })
+        if unreachable { printer.Reasons.Push("offline-report") }
+        if wait return
+        const id = self.Id
+        const queued = sinty.RunWithResult<bool>(
+            fn() bool capture($uri) {
+                match print.ProbeDevice(uri) {
+                    Ok(group): {
+                        discard group.Has("printer-state")
+                        false
+                    }
+                    Err(problem): problem.Kind == .Unreachable
+                }
+            },
+            fn(lost bool) void capture(id) {
+                editQueue(id, fn(&state queueState) void capture(lost) {
+                    state.unreachable = lost
+                    state.probing = false
+                })
+            })
+        if !queued { editQueue(id, fn(&state queueState) void { state.probing = false }) }
+    }
+
+    fn showPrinter(self, found print.Printer) void {
+        var printer = found.Clone()
+        self.markReachability(&printer)
+        editQueue(self.Id, fn(&state queueState) void capture(printer) { state.printer = .Some(printer.Clone()) })
+        self.stack.SetVisibleChildName("queue")
+        self.updatePrinter(printer)
+        self.updateJobs()
+    }
+
+    fn updatePrinter(self, printer print.Printer) void {
+        self.Shell.SetTitle(printer.DisplayName())
+        var card Option<print.PrinterCard> = .None
+        editQueue(self.Id, fn(&state queueState) void capture(&card) { card = state.card })
+        match card {
+            Some(shown): shown.Update(printer)
+            None: {
+                const made = print.NewPrinterCard(printer, 64)
+                made.Root.SetHexpand(true)
+                self.headerBox.Append(made.Root)
+                editQueue(self.Id, fn(&state queueState) void capture(made) { state.card = .Some(made) })
+            }
+        }
+        var known = false
+        printer.Markers.Each(fn(index i32, marker print.Marker) void capture(&known) {
+            discard index
+            if marker.Known() { known = true }
+        })
+        self.inks.SetMarkers(printer.Markers)
+        self.inksRow.SetVisible(printer.Markers.Len() > 0)
+        self.noLevelsRow.Row.SetVisible(!known)
+        const low = print.LowSupplyText(printer) if printer.LowSupplies() else ""
+        self.lowRow.SetTitle(low)
+        self.lowRow.Row.SetVisible(low != "")
+
+        const paused = isPaused(printer)
+        match self.pauseBubble {
+            Some(bubble): {
+                bubble.SetIconName("media-playback-start-symbolic" if paused else "media-playback-pause-symbolic")
+                bubble.SetTooltipText(i18n.Tr("Resume Printing") if paused else i18n.Tr("Pause Printing"))
+            }
+            None: {}
+        }
+
+        const banner = self.stateBanner
+        banner.SetButtonLabel("")
+        const attention = printer.AttentionReason()
+        if printer.Offline() {
+            banner.SetStyle(.Warning)
+            banner.SetIconName("network-offline-symbolic")
+            banner.SetTitle(i18n.Fill1(
+                i18n.Tr("Printer offline: no reply from %s. Check that it is on and connected. Queued documents print when it returns."),
+                printer.DeviceUri))
+            banner.SetButtonLabel(i18n.Tr("Check Again"))
+            banner.AsWidget().SetVisible(true)
+            return
+        }
+        if paused {
+            banner.SetStyle(.Info)
+            banner.SetIconName("media-playback-pause-symbolic")
+            banner.SetTitle(i18n.Tr("Printing paused. Documents stay queued until you resume."))
+            if print.DefaultPrinterBackend().Can(.Pause) { banner.SetButtonLabel(i18n.Tr("Resume")) }
+            banner.AsWidget().SetVisible(true)
+            return
+        }
+        if attention != "" {
+            banner.SetStyle(.Error)
+            banner.SetIconName("dialog-warning-symbolic")
+            banner.SetTitle(i18n.Fill1(i18n.Tr("%s. Printing resumes once fixed on the printer."), attention))
+            banner.AsWidget().SetVisible(true)
+            return
+        }
+        banner.AsWidget().SetVisible(false)
+    }
+
+    fn updateJobs(self) void {
+        const name = self.PrinterName()
+        const history = !self.historyGroup.IsNone()
+        const window = self.share()
+        const queued = sinty.RunWithResult<queueJobs>(
+            fn() queueJobs capture($name, history) {
+                queueJobs {
+                    active = jobsOf(name, false)
+                    done = jobsOf(name, true) if history else col.NewVec<print.JobInfo>()
+                }
+            },
+            fn(jobs queueJobs) void capture(window) {
+                window.showActive(jobs.active)
+                window.showHistory(jobs.done)
+                editQueue(window.Id, fn(&state queueState) void { state.loading = false })
+            })
+        if !queued { editQueue(self.Id, fn(&state queueState) void { state.loading = false }) }
+    }
+
+    fn showActive(self, listed col.Vec<print.JobInfo>) void {
+        var jobs = col.NewVec<print.JobInfo>()
+        listed.Each(fn(index i32, job print.JobInfo) void capture(&jobs) {
+            discard index
+            if !print.JobFinished(job.State) { jobs.Push(job.Clone()) }
+        })
+        var signature = "n" + format.I32(jobs.Len()) + ";"
+        jobs.Each(fn(index i32, job print.JobInfo) void capture(&signature) {
+            discard index
+            signature = signature + format.I32(job.Id) + ":" + print.JobStateLabel(job.State) + ":" +
+                format.I32(job.PagesDone) + ":" + format.I32(job.PagesTotal) + ";"
+        })
+        var same = false
+        editQueue(self.Id, fn(&state queueState) void capture(signature, &same) {
+            same = text.Equal(state.queueSignature, signature)
+            state.queueSignature = text.Copy(signature)
+        })
+        if same && self.queueGroup.RowCount() > 0 return
+        self.queueGroup.Clear()
+        if jobs.Len() == 0 {
+            const empty = sinty.NewActionRow(i18n.Tr("Nothing Waiting"), i18n.Tr("No documents printing"))
+            empty.SetIconName("document-print-symbolic")
+            empty.Row.SetActivatable(false)
+            self.queueGroup.AddRow(empty.Row)
+        }
+        var index = 0
+        while index < jobs.Len() {
+            self.queueGroup.AddRow(self.jobRow(col.At(jobs, index), true).Row)
+            index += 1
+        }
+    }
+
+    fn showHistory(self, done col.Vec<print.JobInfo>) void {
+        const group = self.historyGroup else { return }
+        const shown = 20 if done.Len() > 20 else done.Len()
+        var signature = "n" + format.I32(done.Len()) + ";"
+        var index = 0
+        while index < shown {
+            const job = col.At(done, index)
+            signature = signature + format.I32(job.Id) + ":" + print.JobStateLabel(job.State) + ";"
+            index += 1
+        }
+        var same = false
+        editQueue(self.Id, fn(&state queueState) void capture(signature, &same) {
+            same = text.Equal(state.historySignature, signature)
+            state.historySignature = text.Copy(signature)
+        })
+        if same && group.RowCount() > 0 return
+        group.Clear()
+        if done.Len() == 0 {
+            const empty = sinty.NewActionRow(i18n.Tr("Nothing Printed Yet"), i18n.Tr("No finished or cancelled documents"))
+            empty.SetIconName("document-open-recent-symbolic")
+            empty.Row.SetActivatable(false)
+            group.AddRow(empty.Row)
+            return
+        }
+        index = 0
+        while index < shown {
+            group.AddRow(self.jobRow(col.At(done, index), false).Row)
+            index += 1
+        }
+    }
+
+    fn jobRow(self, job print.JobInfo, active bool) sinty.ActionRow {
+        const row = sinty.NewActionRow(job.Title, jobSummary(job))
+        row.SetIconName(jobIcon(job))
+        row.Row.SetActivatable(false)
+        if !active return row
+        const id = job.Id
+        const window = self.share()
+        if print.DefaultPrinterBackend().Can(.HoldJobs) {
+            const held = job.State == .Held
+            const hold = roundButton("media-playback-start-symbolic" if held else "media-playback-pause-symbolic",
+                i18n.Tr("Resume Document") if held else i18n.Tr("Hold Document"))
+            discard hold.OnClicked(fn() void capture(window, id, held) { window.changeJob(id, 2 if held else 1) })
+            row.AddSuffix(hold)
+        }
+        const cancel = roundButton("process-stop-symbolic", i18n.Tr("Cancel Printing"))
+        discard cancel.OnClicked(fn() void capture(window, id) { window.changeJob(id, 0) })
+        row.AddSuffix(cancel)
+        row
+    }
+
+    fn changeJob(self, id i32, kind i32) void {
+        const window = self.share()
+        discard sinty.RunWithResult<Result<void, print.PrintError>>(
+            fn() Result<void, print.PrintError> capture(id, kind) {
+                if kind == 0 {
+                    const cancelling = spawn print.CancelJob(id)
+                    return $cancelling.wait()
+                }
+                if kind == 1 {
+                    const holding = spawn print.HoldJob(id)
+                    return $holding.wait()
+                }
+                const releasing = spawn print.ReleaseJob(id)
+                $releasing.wait()
+            },
+            fn(outcome Result<void, print.PrintError>) void capture(window) {
+                match outcome {
+                    Ok: {}
+                    Err(problem): window.showError(problem)
+                }
+                editQueue(window.Id, fn(&state queueState) void {
+                    state.queueSignature = ""
+                    state.historySignature = ""
+                })
+                window.refresh()
+            })
+    }
+
+    fn setPaused(self, paused bool) void {
+        const name = self.PrinterName()
+        const window = self.share()
+        discard sinty.RunWithResult<Result<void, print.PrintError>>(
+            fn() Result<void, print.PrintError> capture($name, paused) {
+                const changing = spawn print.SetPaused(text.Copy(name), paused)
+                $changing.wait()
+            },
+            fn(outcome Result<void, print.PrintError>) void capture(window) {
+                match outcome {
+                    Ok: {}
+                    Err(problem): window.showError(problem)
+                }
+                window.refresh()
+            })
+    }
+}
+
+struct queueJobs {
+    active col.Vec<print.JobInfo>
+    done col.Vec<print.JobInfo>
+}
+
+fn isPaused(printer print.Printer) bool {
+    printer.Status() == .Paused
+}
+
+fn readPrinter(name String) Result<Option<print.Printer>, print.PrintError> {
+    if name != "" {
+        const reading = spawn print.GetPrinter(text.Copy(name))
+        return $reading.wait()
+    }
+    const listing = spawn print.ListPrinters()
+    const listed = $listing.wait()
+    const list = listed else problem { return .Err(problem) }
+    var chosen Option<print.Printer> = .None
+    var index = 0
+    while index < list.Len() {
+        const candidate = col.At(list, index)
+        index += 1
+        if candidate.Default return .Ok(.Some(candidate))
+        if chosen.IsNone() { chosen = .Some(candidate) }
+    }
+    .Ok(chosen)
+}
+
+fn jobsOf(name String, completed bool) col.Vec<print.JobInfo> {
+    const listing = spawn print.ListJobs(text.Copy(name), completed)
+    const listed = $listing.wait()
+    match listed {
+        Ok(jobs): jobs
+        Err(problem): {
+            discard problem
+            col.NewVec<print.JobInfo>()
+        }
+    }
+}
+
+fn jobTime(when i64) String {
+    if when <= 0 return ""
+    const time = gio.NewDateTimeFromUnixLocal(when) else { return "" }
+    const now = gio.NewDateTimeNowLocal() else { return "" }
+    if time.GetYear() == now.GetYear() && time.GetDayOfYear() == now.GetDayOfYear() {
+        const clock = time.Format("%H:%M") else { return "" }
+        return clock
+    }
+    const day = time.Format("%x") else { return "" }
+    day
+}
+
+fn jobSummary(job print.JobInfo) String {
+    var parts = texts.NewList()
+    if job.State == .Processing && job.PagesTotal > 0 {
+        const page = 1 if job.PagesDone < 1 else job.PagesDone
+        const template = texts.Replace(i18n.Tr("Printing page %d of %d"), "%d", "%s")
+        parts.Append(i18n.Fill2(template, format.I32(page), format.I32(job.PagesTotal)))
+    } else {
+        if job.State == .Aborted {
+            parts.Append(print.JobStateLabel(job.State) + ": " + jobReason(job))
+        } else {
+            parts.Append(print.JobStateLabel(job.State))
+        }
+    }
+    if job.State == .Completed && job.PagesDone > 0 {
+        parts.Append(texts.Replace(i18n.TrN("%d page", "%d pages", job.PagesDone), "%d", format.I32(job.PagesDone)))
+    }
+    const finished = print.JobFinished(job.State) && job.Completed > 0
+    const when = jobTime(job.Completed if finished else job.Created)
+    if when != "" { parts.Append($when) }
+    if job.User != "" && job.User != gio.GetUserName() { parts.Append(text.Copy(job.User)) }
+    texts.Join(parts, ", ")
+}
+
+fn jobIcon(job print.JobInfo) String {
+    match job.State {
+        Completed: "emblem-ok-symbolic"
+        Aborted: "dialog-error-symbolic"
+        Canceled: "action-unavailable-symbolic"
+        Held: "media-playback-pause-symbolic"
+        Stopped: "dialog-warning-symbolic"
+        _: "document-print-symbolic"
+    }
+}
+
+fn roundButton(iconName String, tooltip String) sit.Button {
+    const button = sit.NewButtonFromIconName(iconName)
+    button.AddCssClass("flat")
+    button.AddCssClass("circular")
+    button.SetValign(.Center)
+    button.SetTooltipText(tooltip)
+    sit.UpdateAccessibleText(button, .Label, tooltip)
+    button
+}
+
+/// Builds the queue window of a printer, or of the default one when the name is empty.
+fn NewQueueWindow(host sinty.AppHost, printerName String) QueueWindow {
+    const id = sinty.NewStateId()
+    const title = texts.Replace(printerName, "_", " ") if printerName != "" else i18n.Tr("Printers")
+    const shell = sinty.NewAppWindowFor(host.Application, title, 520, 640, host.Emitter(), closeCodeOf(id))
+    const backend = print.DefaultPrinterBackend()
+    queueStates.Edit(fn(&table col.Map<queueState>) void capture(id, printerName) {
+        table.Set(format.U64(id), queueState {
+            name = text.Copy(printerName)
+            printer = .None
+            card = .None
+            queueSignature = ""
+            historySignature = ""
+            refreshId = 0
+            loading = false
+            deviceMarkers = col.NewMap<col.Vec<print.Marker>>()
+            markersChecked = -60000000
+            reachChecked = -20000000
+            unreachable = false
+            probing = false
+        })
+    })
+
+    const stack = sit.NewStack()
+    stack.SetTransitionType(.Crossfade)
+
+    const missing = sinty.NewStatusPage("printer", i18n.Tr("Printer Not Found"), "")
+    const settingsButton = sit.NewButtonWithLabel(i18n.Tr("Printer Settings"))
+    settingsButton.AddCssClass("pill")
+    settingsButton.SetHalign(.Center)
+    missing.SetChild(.Some(settingsButton.AsWidget()))
+    stack.AddNamed(missing.Root, "missing")
+
+    const column = sit.NewBox(.Vertical, 0)
+    column.SetMarginStart(24)
+    column.SetMarginEnd(24)
+    column.SetMarginTop(44)
+    column.SetMarginBottom(24)
+
+    const headerBox = sit.NewBox(.Horizontal, 0)
+    headerBox.SetMarginTop(12)
+    headerBox.SetMarginStart(12)
+    headerBox.SetMarginEnd(12)
+    column.Append(headerBox)
+
+    const errorBanner = sinty.NewBanner("", .Error)
+    errorBanner.SetIconName("dialog-warning-symbolic")
+    errorBanner.SetSecondaryLabel(i18n.Tr("Dismiss"))
+    errorBanner.OnSecondaryClicked(fn() void capture(errorBanner) { errorBanner.AsWidget().SetVisible(false) })
+    errorBanner.AsWidget().SetMarginTop(12)
+    errorBanner.AsWidget().SetVisible(false)
+    column.Append(errorBanner.AsWidget())
+
+    const stateBanner = sinty.NewBanner("", .Warning)
+    stateBanner.AsWidget().SetMarginTop(12)
+    stateBanner.AsWidget().SetVisible(false)
+    column.Append(stateBanner.AsWidget())
+
+    const queueGroup = sinty.NewPreferencesGroup(i18n.Tr("Waiting to Print"))
+    queueGroup.Root.SetMarginTop(18)
+    column.Append(queueGroup.Root)
+
+    const suppliesGroup = sinty.NewPreferencesGroup(i18n.Tr("Supplies"))
+    suppliesGroup.Root.SetMarginTop(12)
+    const holder = sit.NewBox(.Vertical, 0)
+    holder.SetMarginTop(12)
+    holder.SetMarginBottom(12)
+    holder.SetMarginStart(14)
+    holder.SetMarginEnd(14)
+    const inks = print.NewInkLevels(true)
+    holder.Append(inks.Root)
+    const inksRow = sit.NewListBoxRow()
+    inksRow.SetActivatable(false)
+    inksRow.SetChild(holder)
+    suppliesGroup.AddRow(inksRow)
+    const noLevelsRow = sinty.NewActionRow(i18n.Tr("No Levels Yet"),
+        i18n.Tr("The printer reports ink or toner after its first job."))
+    noLevelsRow.SetIconName("printer-symbolic")
+    noLevelsRow.Row.SetActivatable(false)
+    noLevelsRow.Row.SetVisible(false)
+    suppliesGroup.AddRow(noLevelsRow.Row)
+    const lowRow = sinty.NewActionRow("", i18n.Tr("Replace it soon to keep printing."))
+    lowRow.SetIconName("dialog-warning-symbolic")
+    lowRow.Row.SetActivatable(false)
+    lowRow.Row.SetVisible(false)
+    suppliesGroup.AddRow(lowRow.Row)
+    column.Append(suppliesGroup.Root)
+
+    var historyGroup Option<sinty.PreferencesGroup> = .None
+    if backend.Can(.CompletedJobs) {
+        const history = sinty.NewPreferencesGroup(i18n.Tr("Recently Printed"))
+        history.Root.SetMarginTop(12)
+        column.Append(history.Root)
+        historyGroup = .Some(history)
+    }
+
+    const scroller = sit.NewScrolledWindow()
+    scroller.SetPolicy(.Never, .Automatic)
+    scroller.SetChild(sinty.NewClamp(column, 640))
+    stack.AddNamed(scroller, "queue")
+    stack.SetVisibleChildName("queue")
+    shell.SetContent(stack)
+
+    var pauseBubble Option<sit.Button> = .None
+    if backend.Can(.Pause) {
+        const bubble = shell.AddBubbleIcon("media-playback-pause-symbolic", i18n.Tr("Pause Printing"), fn() void capture(id) {
+            withQueueWindow(id, fn(window QueueWindow) void {
+                const paused = window.paused() else { return }
+                window.setPaused(!paused)
+            })
+        })
+        pauseBubble = .Some(bubble)
+    }
+    const window = QueueWindow {
+        Id = id
+        Shell = shell
+        stack = stack
+        missing = missing
+        headerBox = headerBox
+        stateBanner = stateBanner
+        errorBanner = errorBanner
+        inks = inks
+        inksRow = inksRow
+        noLevelsRow = noLevelsRow
+        lowRow = lowRow
+        queueGroup = queueGroup
+        historyGroup = historyGroup
+        pauseBubble = pauseBubble
+    }
+    queueWindows.Edit(fn(&table col.Map<QueueWindow>) void capture(id, window) { table.Set(format.U64(id), window) })
+    discard shell.AddBubbleIcon("emblem-system-symbolic", i18n.Tr("Printer Settings"), fn() void capture(window) { window.openSettings() })
+    discard settingsButton.OnClicked(fn() void capture(window) { window.openSettings() })
+    stateBanner.OnButtonClicked(fn() void capture(window) {
+        const paused = window.paused() else { false }
+        if paused {
+            window.setPaused(false)
+            return
+        }
+        window.refresh()
+    })
+    discard shell.Window.OnMap(fn() void capture(window) { window.startRefresh() })
+    discard shell.Window.OnUnmap(fn() void capture(window) { window.stopRefresh() })
+    discard shell.Window.OnDestroy(fn() void capture(window) {
+        window.stopRefresh()
+        const key = format.U64(window.Id)
+        queueStates.Edit(fn(&table col.Map<queueState>) void capture(key) { discard table.Remove(key) })
+        queueWindows.Edit(fn(&table col.Map<QueueWindow>) void capture(key) { discard table.Remove(key) })
+    })
+    window
+}
+
+@threadlocal
+var queueWindows col.Map<QueueWindow> = col.NewMap<QueueWindow>()
+
+fn withQueueWindow(id u64, use fn(QueueWindow) void) void {
+    const key = format.U64(id)
+    var found Option<QueueWindow> = .None
+    queueWindows.Edit(fn(&table col.Map<QueueWindow>) void capture(key, &found) {
+        discard table.Visit(key, fn(window QueueWindow) void capture(&found) { found = .Some(window) })
+    })
+    const window = found else { return }
+    use(window)
+}
+
+fn closeCodeBase() u64 { 65536 }
+
+fn closeCodeOf(id u64) u64 { closeCodeBase() + id }
+
+/// Closes the window whose close code was posted; false when the code is not one.
+fn closeQueueWindow(code u64) bool {
+    if code < closeCodeBase() return false
+    withQueueWindow(code - closeCodeBase(), fn(window QueueWindow) void { window.Shell.Destroy() })
+    true
+}

@@ -1,0 +1,63 @@
+package main
+
+import sinty.collections as col
+import sinty.print as print
+import std.text
+import texts
+
+fn printerNamed(name String, info String, preferred bool) print.Printer {
+    var printer = print.NewPrinter(name)
+    printer.Info = text.Copy(info)
+    printer.Default = preferred
+    printer
+}
+
+fn chosenName(list col.Vec<print.Printer>, wanted String) String {
+    match choosePrinter(list, wanted) {
+        Ok(printer): text.Copy(printer.Name)
+        Err(problem): "error: " + problem.message
+    }
+}
+
+test "an empty name means the default printer" {
+    var list = col.NewVec<print.Printer>()
+    expect(chosenName(list, "") == "error: there is no printer set up")
+    list.Push(printerNamed("Studio", "Studio", false))
+    expect(chosenName(list, "") == "Studio")
+    list.Push(printerNamed("Kitchen", "Kitchen", false))
+    expect(chosenName(list, "") == "error: there is no default printer; name one from printers_list")
+    list.Push(printerNamed("Hall", "Hall", true))
+    expect(chosenName(list, "") == "Hall")
+}
+
+test "a printer is found by queue name before its shown name" {
+    var list = col.NewVec<print.Printer>()
+    list.Push(printerNamed("queue_one", "Office", false))
+    list.Push(printerNamed("queue_two", "Office", false))
+    list.Push(printerNamed("office2", "Queue_One", false))
+    expect(chosenName(list, "QUEUE_ONE") == "queue_one")
+    expect(chosenName(list, "office") == "error: more than one printer is called office; use its name from printers_list")
+    expect(chosenName(list, "Attic") == "error: no printer Attic; see printers_list")
+}
+
+test "copies stay between one and ninety nine" {
+    expect(clampedCopies(0) == 1)
+    expect(clampedCopies(7) == 7)
+    expect(clampedCopies(500) == 99)
+}
+
+test "only reasons still present stay notified" {
+    var before = texts.NewList()
+    before.Append("Paper jam")
+    before.Append("Toner low")
+    var now = texts.NewList()
+    now.Append("Toner low")
+    const kept = keptReasons(before, now)
+    expect(kept.Len() == 1)
+    expect(kept.At(0) == "Toner low")
+}
+
+test "only documents a printer takes directly are printable" {
+    expect(printable("application/pdf") == true)
+    expect(printable("application/msword") == false)
+}

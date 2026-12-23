@@ -9,8 +9,7 @@ Printers for the [Singularity Desktop Environment](https://github.com/singularit
 ## Requirements
 
 - [Meson](https://mesonbuild.com/) ≥ 1.0
-- [Vala](https://vala.dev/) compiler
-- GTK4, libgee-0.8
+- [Foundation](https://github.com/foundation-lang) SDK
 - [libsingularity](https://github.com/singularityos-lab/libsingularity)
 
 ## Build & Install

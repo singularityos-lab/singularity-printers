@@ -1,0 +1,503 @@
+package main
+
+import std.json as tree
+import sinty
+import sinty.collections as col
+import sinty.json as json
+import sinty.print as print
+import sit.gio as gio
+import std.format
+import std.text
+import texts
+
+struct intentProblem {
+    failure sinty.IntentFailure
+    message String
+}
+
+struct printRequest {
+    path String
+    printer String
+    copies Option<i64>
+    pages String
+    title String
+}
+
+struct printedJob {
+    id i32
+    printer String
+    title String
+    answer String
+}
+
+fn problemOf(failure sinty.IntentFailure, message String) intentProblem {
+    intentProblem { failure = failure message = text.Copy(message) }
+}
+
+fn printProblem(problem print.PrintError) intentProblem {
+    match problem.Kind {
+        NotAuthorized: problemOf(.PermissionDenied, problem.Message)
+        _: problemOf(.Failed, problem.Message)
+    }
+}
+
+fn strippedText(&arguments tree.Object, key String) String {
+    gio.StrStrip(sinty.AgentText(&arguments, key))
+}
+
+/// Names a printer state the way intents report it.
+fn statusId(status print.PrinterStatus) String {
+    match status {
+        Printing: "printing"
+        Paused: "paused"
+        Offline: "offline"
+        Attention: "needs_attention"
+        Rejecting: "not_accepting"
+        Ready: "ready"
+    }
+}
+
+/// Names a job state the way intents report it.
+fn jobStateId(state print.JobState) String {
+    match state {
+        Held: "held"
+        Processing: "printing"
+        Stopped: "stopped"
+        Canceled: "cancelled"
+        Aborted: "failed"
+        Completed: "completed"
+        Pending: "waiting"
+    }
+}
+
+fn listedPrinters() Result<col.Vec<print.Printer>, intentProblem> {
+    const listing = spawn print.ListPrinters()
+    const outcome = $listing.wait()
+    match outcome {
+        Ok(list): .Ok(list)
+        Err(problem): .Err(printProblem(problem))
+    }
+}
+
+fn findPrinter(wanted String) Result<print.Printer, intentProblem> {
+    const outcome = listedPrinters()
+    const list = outcome else problem { return .Err(problem) }
+    choosePrinter(list, wanted)
+}
+
+/// Picks the printer a name stands for: the queue name first, then the shown name, or the default one when empty.
+fn choosePrinter(list col.Vec<print.Printer>, wanted String) Result<print.Printer, intentProblem> {
+    var index = 0
+    if wanted == "" {
+        var only Option<print.Printer> = .None
+        var real = 0
+        while index < list.Len() {
+            const candidate = col.At(list, index)
+            index += 1
+            if candidate.IsPdf() { continue }
+            if candidate.Default return .Ok(candidate)
+            only = .Some(candidate)
+            real += 1
+        }
+        if real == 1 {
+            match only {
+                Some(printer): { return .Ok(printer) }
+                None: {}
+            }
+        }
+        if real == 0 return .Err(problemOf(.InvalidArgument, "there is no printer set up"))
+        return .Err(problemOf(.InvalidArgument, "there is no default printer; name one from printers_list"))
+    }
+    const folded = gio.Utf8Casefold(wanted)
+    while index < list.Len() {
+        const candidate = col.At(list, index)
+        index += 1
+        if gio.Utf8Casefold(candidate.Name) == folded return .Ok(candidate)
+    }
+    var found Option<print.Printer> = .None
+    index = 0
+    while index < list.Len() {
+        const candidate = col.At(list, index)
+        index += 1
+        if gio.Utf8Casefold(candidate.DisplayName()) != folded { continue }
+        if !found.IsNone() {
+            return .Err(problemOf(.InvalidArgument, "more than one printer is called " + wanted + "; use its name from printers_list"))
+        }
+        found = .Some(candidate)
+    }
+    match found {
+        Some(printer): .Ok(printer)
+        None: .Err(problemOf(.NotFound, "no printer " + wanted + "; see printers_list"))
+    }
+}
+
+fn writeText(&out json.Writer, name String, value String) void {
+    out.SetMemberName(name)
+    out.AddStringValue(value)
+}
+
+fn writeInt(&out json.Writer, name String, value i32) void {
+    out.SetMemberName(name)
+    out.AddIntValue(i64.From(value))
+}
+
+fn writeBool(&out json.Writer, name String, value bool) void {
+    out.SetMemberName(name)
+    out.AddBooleanValue(value)
+}
+
+fn writePrinter(&out json.Writer, printer print.Printer) void {
+    out.BeginObject()
+    writeText(&out, "name", printer.Name)
+    writeText(&out, "display_name", printer.DisplayName())
+    writeText(&out, "status", statusId(printer.Status()))
+    writeText(&out, "status_text", printer.StatusText())
+    if printer.Default { writeBool(&out, "default", true) }
+    if printer.IsPdf() { writeBool(&out, "saves_pdf", true) }
+    if printer.Location != "" { writeText(&out, "location", printer.Location) }
+    if printer.MakeModel != "" { writeText(&out, "model", printer.MakeModel) }
+    if printer.QueuedJobs > 0 { writeInt(&out, "queued_jobs", printer.QueuedJobs) }
+    if printer.Markers.Len() > 0 {
+        out.SetMemberName("supplies")
+        out.BeginArray()
+        var index = 0
+        while index < printer.Markers.Len() {
+            const marker = col.At(printer.Markers, index)
+            index += 1
+            out.BeginObject()
+            writeText(&out, "name", marker.Name)
+            if marker.Level >= 0 { writeInt(&out, "level_percent", marker.Level) }
+            writeBool(&out, "low", marker.Low())
+            out.EndObject()
+        }
+        out.EndArray()
+    }
+    out.EndObject()
+}
+
+fn writeJob(&out json.Writer, job print.JobInfo) void {
+    out.BeginObject()
+    writeInt(&out, "id", job.Id)
+    writeText(&out, "title", job.Title)
+    writeText(&out, "printer", job.Printer)
+    writeText(&out, "state", jobStateId(job.State))
+    const why = jobReason(job)
+    if why != "" { writeText(&out, "reason", why) }
+    if job.PagesTotal > 0 { writeText(&out, "pages", format.I32(job.PagesDone) + " of " + format.I32(job.PagesTotal)) }
+    if job.Created > 0 {
+        match gio.NewDateTimeFromUnixLocal(job.Created) {
+            Some(time): {
+            const created = time.FormatIso8601() else { "" }
+            writeText(&out, "created", created)
+        }
+            None: {}
+        }
+    }
+    out.EndObject()
+}
+
+fn printersJson(list col.Vec<print.Printer>) String {
+    var out = json.NewWriter(false)
+    out.BeginArray()
+    var index = 0
+    while index < list.Len() {
+        writePrinter(&out, col.At(list, index))
+        index += 1
+    }
+    out.EndArray()
+    out.Text()
+}
+
+fn jobsJson(list col.Vec<print.JobInfo>) String {
+    var out = json.NewWriter(false)
+    out.BeginArray()
+    var index = 0
+    while index < list.Len() && index < 50 {
+        writeJob(&out, col.At(list, index))
+        index += 1
+    }
+    out.EndArray()
+    out.Text()
+}
+
+fn answerList() Result<String, intentProblem> {
+    const outcome = listedPrinters()
+    const all = outcome else problem { return .Err(problem) }
+    var filled = col.NewVec<print.Printer>()
+    var index = 0
+    while index < all.Len() {
+        var printer = col.At(all, index)
+        index += 1
+        if !printer.IsPdf() { print.FillMarkers(&printer) }
+        filled.Push($printer)
+    }
+    .Ok(printersJson(filled))
+}
+
+fn answerJobs(printer String, finished bool) Result<String, intentProblem> {
+    var name = ""
+    if printer != "" {
+        const outcome = findPrinter(printer)
+        const chosen = outcome else problem { return .Err(problem) }
+        name = text.Copy(chosen.Name)
+    }
+    const listing = spawn print.ListJobs($name, finished)
+    const listed = $listing.wait()
+    match listed {
+        Ok(jobs): .Ok(jobsJson(jobs))
+        Err(problem): .Err(printProblem(problem))
+    }
+}
+
+fn mimeFor(path String) Result<String, intentProblem> {
+    const info = gio.FileQueryContentInfo(path) else {
+        return .Err(problemOf(.NotFound, "no file at " + path))
+    }
+    const kind = gio.ContentTypeGetMimeType(info.Content)
+    if printable(kind) return .Ok(kind)
+    .Err(problemOf(.NotSupported, kind + " files are not printed directly; open the file in its app and print from there"))
+}
+
+fn printable(kind String) bool {
+    kind == "application/pdf" || kind == "text/plain" || kind == "image/jpeg" || kind == "image/png" ||
+        kind == "application/postscript"
+}
+
+fn answerPrint(request printRequest) Result<printedJob, intentProblem> {
+    var path = text.Copy(request.path)
+    if text.StartsWith(path, "~/") { path = gio.HomeDirectory() + texts.Slice(path, 1, text.ByteLen(path)) }
+    if path == "" || !gio.FileTest(path, gio.FileTestIsRegular()) {
+        return .Err(problemOf(.NotFound, "no file at " + path))
+    }
+    const typed = mimeFor(path)
+    const mime = typed else problem { return .Err(problem) }
+    const chosen = findPrinter(request.printer)
+    const printer = chosen else problem { return .Err(problem) }
+    if printer.IsPdf() {
+        return .Err(problemOf(.InvalidArgument, printer.DisplayName() + " only saves PDFs; choose a real printer"))
+    }
+    if printer.Status() == .Rejecting {
+        return .Err(problemOf(.Failed, printer.DisplayName() + " is not accepting documents"))
+    }
+    var options = print.NewJobOptions()
+    options.Printer = text.Copy(printer.Name)
+    match request.copies {
+        Some(count): { options.Copies = clampedCopies(count) }
+        None: {}
+    }
+    if request.pages != "" {
+        options.Range = .Custom
+        options.Ranges = text.Copy(request.pages)
+    }
+    const copies = options.Copies
+    const reading = spawn print.CapabilitiesOf(text.Copy(printer.Name), "")
+    const known = $reading.wait()
+    var capabilities Option<print.Capabilities> = .None
+    match known {
+        Ok(found): { capabilities = .Some(found) }
+        Err(problem): { discard problem }
+    }
+    const title = text.Copy(request.title) if request.title != "" else gio.PathBasename(path)
+    const loaded = gio.FileGetContents(path)
+    const document = loaded else problem { return .Err(problemOf(.Failed, problem.Message)) }
+    const sending = spawn print.Submit(text.Copy(printer.Name), text.Copy(title), $mime, $options, $capabilities, $document)
+    const sent = $sending.wait()
+    const id = sent else problem { return .Err(printProblem(problem)) }
+    if id <= 0 return .Err(problemOf(.Failed, "the printer did not take the document"))
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    writeInt(&out, "job", id)
+    writeText(&out, "printer", printer.DisplayName())
+    writeInt(&out, "copies", copies)
+    const status = printer.Status()
+    if status != .Ready && status != .Printing { writeText(&out, "warning", printer.StatusText()) }
+    writeText(&out, "undo", "printers_cancel_job with job " + format.I32(id) + " while it is still waiting")
+    out.EndObject()
+    .Ok(printedJob { id = id printer = text.Copy(printer.Name) title = title answer = out.Text() })
+}
+
+/// Keeps the number of copies between 1 and 99.
+fn clampedCopies(count i64) i32 {
+    if count < 1 return 1
+    if count > 99 return 99
+    const copies = i32.From(count) else { 1 }
+    copies
+}
+
+fn answerCancel(id i32) Result<String, intentProblem> {
+    const listing = spawn print.ListJobs("", false)
+    const listed = $listing.wait()
+    const jobs = listed else problem { return .Err(printProblem(problem)) }
+    var title Option<String> = .None
+    jobs.Each(fn(index i32, job print.JobInfo) void capture(id, &title) {
+        discard index
+        if job.Id == id { title = .Some(text.Copy(job.Title)) }
+    })
+    const found = title else {
+        return .Err(problemOf(.NotFound, "job " + format.I32(id) + " is not waiting or printing"))
+    }
+    const cancelling = spawn print.CancelJob(id)
+    const done = $cancelling.wait()
+    match done {
+        Ok: {}
+        Err(problem): { return .Err(printProblem(problem)) }
+    }
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    writeInt(&out, "cancelled", id)
+    writeText(&out, "title", found)
+    out.EndObject()
+    .Ok(out.Text())
+}
+
+fn answerPause(wanted String, paused bool) Result<String, intentProblem> {
+    if !print.DefaultPrinterBackend().Can(.Pause) {
+        return .Err(problemOf(.NotSupported, "this print system cannot pause printers"))
+    }
+    const chosen = findPrinter(wanted)
+    const printer = chosen else problem { return .Err(problem) }
+    const changing = spawn print.SetPaused(text.Copy(printer.Name), paused)
+    const changed = $changing.wait()
+    match changed {
+        Ok: {}
+        Err(problem): { return .Err(printProblem(problem)) }
+    }
+    const reading = spawn print.GetPrinter(text.Copy(printer.Name))
+    const read = $reading.wait()
+    const after = read else problem { return .Err(printProblem(problem)) }
+    const now = match after {
+        Some(state): state.Status() == .Paused
+        None: false
+    }
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    writeText(&out, "printer", printer.DisplayName())
+    writeBool(&out, "paused", now)
+    if now != paused { writeBool(&out, "verified", false) }
+    writeText(&out, "undo", "printers_pause with paused false" if paused else "printers_pause with paused true")
+    out.EndObject()
+    .Ok(out.Text())
+}
+
+fn answerDefault(wanted String) Result<String, intentProblem> {
+    const asking = spawn print.DefaultPrinter()
+    const before = $asking.wait()
+    const chosen = findPrinter(wanted)
+    const printer = chosen else problem { return .Err(problem) }
+    if printer.IsPdf() return .Err(problemOf(.InvalidArgument, "the PDF printer cannot be the default"))
+    const changing = spawn print.SetDefaultPrinter(text.Copy(printer.Name))
+    const changed = $changing.wait()
+    match changed {
+        Ok: {}
+        Err(problem): { return .Err(printProblem(problem)) }
+    }
+    const checking = spawn print.DefaultPrinter()
+    const after = $checking.wait()
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    writeText(&out, "default", printer.DisplayName())
+    if after != printer.Name { writeBool(&out, "verified", false) }
+    if before != "" && before != printer.Name { writeText(&out, "undo", "printers_set_default with printer " + before) }
+    out.EndObject()
+    .Ok(out.Text())
+}
+
+fn answerIntent(call sinty.AgentCall, outcome Result<String, intentProblem>) void {
+    match outcome {
+        Ok(answer): sinty.ReplyIntent(call, answer)
+        Err(problem): sinty.FailIntent(call, problem.failure, problem.message)
+    }
+}
+
+fn runIntent(host sinty.AppHost, call sinty.AgentCall, $work transferable fn() Result<String, intentProblem>) void {
+    host.Hold()
+    const kept = sinty.KeepAgentCall(call)
+    const queued = sinty.RunWithResult<Result<String, intentProblem>>($work,
+        fn(outcome Result<String, intentProblem>) void capture(host, $kept) {
+            answerIntent(kept, outcome)
+            host.Release()
+        })
+    if queued return
+    sinty.FailIntent(call, .Busy, "too many requests at once")
+    host.Release()
+}
+
+/// Offers what the application does to the system agent.
+fn installIntents(host sinty.AppHost) void {
+    host.AddIntent("printers_list",
+        "The printers set up on this computer, whether each is ready, paused or needs attention, and their ink or toner levels.",
+        "{\"type\":\"object\",\"properties\":{}}", .Read,
+        fn(call sinty.AgentCall) void capture(host) {
+            runIntent(host, call, fn() Result<String, intentProblem> { answerList() })
+        })
+    host.AddIntent("printers_jobs",
+        "Documents waiting or printing (or, with finished, the recent ones that are done), optionally for one printer.",
+        "{\"type\":\"object\",\"properties\":{\"printer\":{\"type\":\"string\"},\"finished\":{\"type\":\"boolean\"}}}", .Read,
+        fn(call sinty.AgentCall) void capture(host) {
+            var arguments = sinty.AgentArguments(call)
+            const printer = strippedText(&arguments, "printer")
+            const finished = sinty.AgentBool(&arguments, "finished")
+            runIntent(host, call, fn() Result<String, intentProblem> capture($printer, finished) { answerJobs(printer, finished) })
+        })
+    host.AddIntent("printers_print",
+        "Print a PDF, text, PostScript, JPEG or PNG file on a printer (the default one when left out). pages is like 1-3,5.",
+        "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"printer\":{\"type\":\"string\"},\"copies\":{\"type\":\"integer\"},\"pages\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"required\":[\"path\"]}",
+        .Irreversible,
+        fn(call sinty.AgentCall) void capture(host) { runPrint(host, call) })
+    host.AddIntent("printers_cancel_job", "Cancel a document that is waiting or printing.",
+        "{\"type\":\"object\",\"properties\":{\"job\":{\"type\":\"integer\"}},\"required\":[\"job\"]}", .Irreversible,
+        fn(call sinty.AgentCall) void capture(host) {
+            var arguments = sinty.AgentArguments(call)
+            if !arguments.Has("job") {
+                sinty.FailIntent(call, .InvalidArgument, "give the job number from printers_jobs")
+                return
+            }
+            const id = i32.From(sinty.AgentNumber(&arguments, "job", 0, -2147483648, 2147483647)) else { 0 }
+            runIntent(host, call, fn() Result<String, intentProblem> capture(id) { answerCancel(id) })
+        })
+    host.AddIntent("printers_pause", "Pause a printer so documents wait in its queue, or resume it with paused false.",
+        "{\"type\":\"object\",\"properties\":{\"printer\":{\"type\":\"string\"},\"paused\":{\"type\":\"boolean\"}}}", .Undoable,
+        fn(call sinty.AgentCall) void capture(host) {
+            var arguments = sinty.AgentArguments(call)
+            const printer = strippedText(&arguments, "printer")
+            const paused = !arguments.Has("paused") || sinty.AgentBool(&arguments, "paused")
+            runIntent(host, call, fn() Result<String, intentProblem> capture($printer, paused) { answerPause(printer, paused) })
+        })
+    host.AddIntent("printers_set_default", "Make a printer the one used when no printer is chosen.",
+        "{\"type\":\"object\",\"properties\":{\"printer\":{\"type\":\"string\"}},\"required\":[\"printer\"]}", .Undoable,
+        fn(call sinty.AgentCall) void capture(host) {
+            var arguments = sinty.AgentArguments(call)
+            const printer = strippedText(&arguments, "printer")
+            runIntent(host, call, fn() Result<String, intentProblem> capture($printer) { answerDefault(printer) })
+        })
+}
+
+fn runPrint(host sinty.AppHost, call sinty.AgentCall) void {
+    var arguments = sinty.AgentArguments(call)
+    var copies Option<i64> = .None
+    if arguments.Has("copies") { copies = .Some(sinty.AgentNumber(&arguments, "copies", 1, 1, 99)) }
+    const request = printRequest {
+        path = strippedText(&arguments, "path")
+        printer = strippedText(&arguments, "printer")
+        copies = copies
+        pages = strippedText(&arguments, "pages")
+        title = strippedText(&arguments, "title")
+    }
+    host.Hold()
+    const kept = sinty.KeepAgentCall(call)
+    const queued = sinty.RunWithResult<Result<printedJob, intentProblem>>(
+        fn() Result<printedJob, intentProblem> capture($request) { answerPrint(request) },
+        fn(outcome Result<printedJob, intentProblem>) void capture(host, $kept) {
+            match outcome {
+                Ok(job): {
+                    watchJob(job.printer, job.id, job.title)
+                    sinty.ReplyIntent(kept, job.answer)
+                }
+                Err(problem): sinty.FailIntent(kept, problem.failure, problem.message)
+            }
+            host.Release()
+        })
+    if queued return
+    sinty.FailIntent(call, .Busy, "too many requests at once")
+    host.Release()
+}

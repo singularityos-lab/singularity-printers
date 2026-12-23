@@ -1,0 +1,532 @@
+package main
+
+import keyfile
+import sinty
+import sinty.collections as col
+import sinty.i18n
+import sinty.print as print
+import sit
+import sit.gio as gio
+import std.bytes
+import std.format
+import gvariant
+import std.text
+import texts
+
+struct printersState {
+    host Option<sinty.AppHost>
+    monitor print.PrintMonitor
+    windows col.Map<QueueWindow>
+    known col.Map<print.Printer>
+    notified keyfile.KeyFile
+    notifiedPath String
+    pendingQueue Option<String>
+    background bool
+    heldBackground bool
+    heldJobs bool
+}
+
+@threadlocal
+var printers Option<printersState> = .None
+
+fn editPrinters(change fn(&printersState) void) void {
+    printers.Edit(fn(&state Option<printersState>) void capture(change) {
+        const taken = replace state with .None
+        const present = taken else { return }
+        var held = $present
+        change(&held)
+        state = .Some(held)
+    })
+}
+
+fn applicationId() String { "dev.sinty.Printers" }
+
+fn programName() String { "singularity-printers" }
+
+fn copyText(value Option<String>) Option<String> {
+    match value {
+        Some(found): .Some(text.Copy(found))
+        None: .None
+    }
+}
+
+fn currentHost() Option<sinty.AppHost> {
+    var host Option<sinty.AppHost> = .None
+    editPrinters(fn(&state printersState) void capture(&host) { host = state.host })
+    host
+}
+
+fn currentMonitor() Option<print.PrintMonitor> {
+    var monitor Option<print.PrintMonitor> = .None
+    editPrinters(fn(&state printersState) void capture(&monitor) { monitor = .Some(state.monitor.Clone()) })
+    monitor
+}
+
+/// Watches printers and jobs, shows queues and notifies when something needs attention.
+struct printersApp implements sinty.AppState<printersApp> {
+    host sinty.AppHost
+
+    fn Startup(&self, host sinty.AppHost) void {
+        startPrinters(host)
+    }
+
+    fn CommandLine(&self, arguments texts.List, directory String) Option<sinty.StartupRequest> {
+        discard directory
+        const parsed = printersOptions().Parse(arguments) else { return .None }
+        const queue = parsed.Value("queue")
+        const background = parsed.Has("background")
+        const started = printersStarted()
+        if started && (background || !queue.IsNone()) {
+            match queue {
+                Some(name): openQueue(name)
+                None: {}
+            }
+            return .None
+        }
+        editPrinters(fn(&state printersState) void capture(queue, background) {
+            match queue {
+                Some(name): { state.pendingQueue = .Some(text.Copy(name)) }
+                None: { if background { state.background = true } }
+            }
+        })
+        .Some(sinty.NewStartupRequest(.Activate, texts.NewList(), ""))
+    }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<printersApp> {
+        var plan = sinty.NewStartupPlan<printersApp>(.Structured)
+        plan.Version = "printers-1"
+        if request.Kind == .Service {
+            var ready = sinty.MainTask<printersApp>("ready", .Prepare,
+                fn(&app printersApp, context sinty.StartupContext) Result<void, sinty.StartupError> {
+                    discard app.host
+                    discard context.Cancelled()
+                    .Ok
+                })
+            ready.Reaches(.ShellReady)
+            ready.Reaches(.ContentReady)
+            ready.Reaches(.Interactive)
+            plan.Add($ready)
+            return plan
+        }
+        var window = sinty.MainTask<printersApp>("window", .Shell,
+            fn(&app printersApp, context sinty.StartupContext) Result<void, sinty.StartupError> {
+                showWindow()
+                context.SetWindow(app.host.Application.Native.GetActiveWindow())
+                .Ok
+            })
+        window.Reaches(.ShellReady)
+        window.Reaches(.ContentReady)
+        window.Reaches(.Interactive)
+        plan.Add($window)
+        plan
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void {
+        discard request
+        discard self.host
+        showWindow()
+    }
+
+    fn SaveModel(&self) sinty.Variant {
+        discard self.host
+        var model = sinty.NewVariantBuilder("a{sv}")
+        model.End()
+    }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        discard self.host
+        discard model.Len()
+        .Ok
+    }
+
+    fn WindowKind(&self, window sit.Window) String {
+        discard self.host
+        if windowKey(window).IsNone() return ""
+        "queue"
+    }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        discard self.host
+        var data = sinty.NewVariantBuilder("a{sv}")
+        const name = windowKey(window) else { "" }
+        var printer = ""
+        editPrinters(fn(&state printersState) void capture(name, &printer) {
+            discard state.windows.Visit(name, fn(shown QueueWindow) void capture(&printer) { printer = shown.PrinterName() })
+        })
+        data.AddEntry("queue", sinty.VariantText(name))
+        data.AddEntry("printer", sinty.VariantText(printer))
+        data.End()
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        if kind != "queue" return .None
+        const name = data.LookupText("queue", "")
+        const printer = data.LookupText("printer", name)
+        const old = findWindow(name)
+        match old {
+            Some(shown): { shown.Shell.Destroy() }
+            None: {}
+        }
+        const window = NewQueueWindow(self.host, printer)
+        adopt(name, window)
+        .Some(window.Shell.Window)
+    }
+
+    fn Message(&self, code u64, $item Option<sinty.EventItem>) void {
+        discard self.host
+        discard item
+        discard closeQueueWindow(code)
+    }
+
+    fn Shutdown(&self) void {
+        discard self.host
+        const monitor = currentMonitor() else { return }
+        monitor.Stop()
+    }
+}
+
+fn newPrintersApp(host sinty.AppHost) printersApp {
+    printers.Edit(fn(&state Option<printersState>) void capture(host) {
+        state = .Some(printersState {
+            host = .Some(host)
+            monitor = print.NewPrintMonitor()
+            windows = col.NewMap<QueueWindow>()
+            known = col.NewMap<print.Printer>()
+            notified = keyfile.New()
+            notifiedPath = ""
+            pendingQueue = .None
+            background = false
+            heldBackground = false
+            heldJobs = false
+        })
+    })
+    printersApp { host = host }
+}
+
+fn printersOptions() sinty.AppOptions {
+    var options = sinty.NewAppOptions(programName())
+    options.Add("queue", "q", i18n.Tr("Show the queue of a printer"), i18n.Tr("PRINTER"))
+    options.Add("background", "", i18n.Tr("Watch printers and tell when one needs attention"), "")
+    options
+}
+
+@threadlocal
+var requested startedFlag = startedFlag { value = false }
+
+struct startedFlag {
+    value bool
+}
+
+fn printersStarted() bool {
+    requested.Edit(fn(&flag startedFlag) bool {
+        const before = flag.value
+        flag.value = true
+        before
+    })
+}
+
+fn startPrinters(host sinty.AppHost) void {
+    const path = gio.BuildFilename3(gio.XdgUserStateDir(), "singularity", "printers-notified.ini")
+    match keyfile.Open(path, keyfile.NoFlags()) {
+        Ok(loaded): {
+            var pending Option<keyfile.KeyFile> = .Some(loaded)
+            editPrinters(fn(&state printersState) void capture(&pending) {
+                const found = replace pending with .None else { return }
+                state.notified = found
+            })
+        }
+        Err(problem): { discard problem }
+    }
+    editPrinters(fn(&state printersState) void capture(path) { state.notifiedPath = text.Copy(path) })
+
+    const native = host.Application.Native
+    const watch = sit.NewSimpleAction("watch-job", .Some("(sis)"))
+    discard watch.OnActivate(fn(parameter Option<gvariant.Variant>) void {
+        const packed = parameter else { return }
+        const value = sinty.VariantFromFoundation(packed) else { return }
+        watchJob(value.At(0).Text(), value.At(1).Int32(), value.At(2).Text())
+    })
+    native.AddAction(watch)
+    const openQueue = sit.NewSimpleAction("open-queue", .Some("s"))
+    discard openQueue.OnActivate(fn(parameter Option<gvariant.Variant>) void {
+        const packed = parameter else { return }
+        const value = sinty.VariantFromFoundation(packed) else { return }
+        openQueue(value.Text())
+    })
+    native.AddAction(openQueue)
+    host.Application.SetAccels("app.quit", ["<Control>q"])
+
+    installIntents(host)
+    const monitor = currentMonitor() else { return }
+    monitor.OnJobFinished(fn(finished print.FinishedJob) void { jobFinished(finished.Job, finished.Printer) })
+    monitor.OnPrinterAttention(fn(attention print.PrinterAttention) void { needsAttention(attention.Printer, attention.Reason) })
+    monitor.OnPrintersUpdated(fn(list col.Vec<print.Printer>) void { printersRead(list) })
+    monitor.Start()
+}
+
+fn showWindow() void {
+    var stay = false
+    var hold = false
+    var name = ""
+    editPrinters(fn(&state printersState) void capture(&stay, &hold, &name) {
+        if state.background {
+            state.background = false
+            stay = true
+            hold = !state.heldBackground
+            state.heldBackground = true
+            return
+        }
+        const pending = replace state.pendingQueue with .None
+        match pending {
+            Some(queue): { name = $queue }
+            None: { name = "" }
+        }
+    })
+    if hold {
+        match currentHost() {
+            Some(host): host.Hold()
+            None: {}
+        }
+    }
+    if stay return
+    openQueue(name)
+}
+
+fn watchJob(printer String, id i32, title String) void {
+    if id <= 0 return
+    const monitor = currentMonitor() else { return }
+    monitor.Watch(printer, id, title)
+    var hold = false
+    editPrinters(fn(&state printersState) void capture(&hold) {
+        hold = !state.heldJobs
+        state.heldJobs = true
+    })
+    if !hold return
+    const host = currentHost() else { return }
+    host.Hold()
+}
+
+fn findWindow(name String) Option<QueueWindow> {
+    var found Option<QueueWindow> = .None
+    editPrinters(fn(&state printersState) void capture(name, &found) {
+        discard state.windows.Visit(name, fn(window QueueWindow) void capture(&found) { found = .Some(window) })
+    })
+    found
+}
+
+fn windowKey(window sit.Window) Option<String> {
+    var key Option<String> = .None
+    editPrinters(fn(&state printersState) void capture(window, &key) {
+        state.windows.Each(fn(name String, shown QueueWindow) void capture(window, &key) {
+            if sameWindow(shown.Shell.Window, window) { key = .Some(text.Copy(name)) }
+        })
+    })
+    key
+}
+
+fn sameWindow(first sit.Window, second sit.Window) bool {
+    const left = first.Id()
+    const right = second.Id()
+    left.Slot == right.Slot && left.Generation == right.Generation
+}
+
+fn openQueue(name String) void {
+    match findWindow(name) {
+        Some(window): {
+            window.Shell.Present()
+            return
+        }
+        None: {}
+    }
+    const host = currentHost() else { return }
+    const window = NewQueueWindow(host, name)
+    adopt(name, window)
+    window.Shell.Present()
+}
+
+fn adopt(name String, window QueueWindow) void {
+    editPrinters(fn(&state printersState) void capture(name, window) { state.windows.Set(name, window) })
+    const key = text.Copy(name)
+    discard window.Shell.Window.OnDestroy(fn() void capture($key, window) {
+        editPrinters(fn(&state printersState) void capture(key, window) {
+            var same = false
+            discard state.windows.Visit(key, fn(held QueueWindow) void capture(window, &same) { same = held.Id == window.Id })
+            if same { discard state.windows.Remove(key) }
+        })
+    })
+}
+
+fn displayName(printer String) String {
+    var name = texts.Replace(printer, "_", " ")
+    editPrinters(fn(&state printersState) void capture(printer, &name) {
+        discard state.known.Visit(printer, fn(found print.Printer) void capture(&name) { name = found.DisplayName() })
+    })
+    name
+}
+
+fn iconFor(printer String) String {
+    var icon = "printer"
+    editPrinters(fn(&state printersState) void capture(printer, &icon) {
+        discard state.known.Visit(printer, fn(found print.Printer) void capture(&icon) { icon = found.Icon() })
+    })
+    icon
+}
+
+fn currentReasons(printer print.Printer) texts.List {
+    var reasons = texts.NewList()
+    const attention = printer.AttentionReason()
+    if attention != "" { reasons.Append($attention) }
+    if printer.LowSupplies() { reasons.Append(print.LowSupplyText(printer)) }
+    reasons
+}
+
+fn notifiedReasons(notified keyfile.KeyFile, printer String) texts.List {
+    notified.StringList("attention", printer) else { return texts.NewList() }
+}
+
+fn keptReasons(before texts.List, now texts.List) texts.List {
+    var kept = texts.NewList()
+    var index = 0
+    while index < before.Len() {
+        if now.Contains(before.At(index)) { kept.Append(before.At(index)) }
+        index += 1
+    }
+    kept
+}
+
+fn printersRead(list col.Vec<print.Printer>) void {
+    var withdrawn = texts.NewList()
+    var dirty = false
+    editPrinters(fn(&state printersState) void capture(list, &withdrawn, &dirty) {
+        state.known.Clear()
+        var index = 0
+        while index < list.Len() {
+            const printer = col.At(list, index)
+            index += 1
+            state.known.Set(printer.Name, printer.Clone())
+            const before = notifiedReasons(state.notified, printer.Name)
+            const kept = keptReasons(before, currentReasons(printer))
+            if kept.Len() == before.Len() { continue }
+            dirty = true
+            if kept.Len() == 0 {
+                discard state.notified.RemoveKey("attention", printer.Name)
+                withdrawn.Append("printer-" + printer.Name)
+                continue
+            }
+            discard state.notified.SetStringList("attention", printer.Name, kept)
+        }
+    })
+    match currentHost() {
+        Some(host): {
+            var index = 0
+            while index < withdrawn.Len() {
+                host.Application.WithdrawNotification(withdrawn.At(index))
+                index += 1
+            }
+        }
+        None: {}
+    }
+    if dirty { saveNotified() }
+}
+
+fn saveNotified() void {
+    var path = ""
+    var content = ""
+    editPrinters(fn(&state printersState) void capture(&path, &content) {
+        path = text.Copy(state.notifiedPath)
+        content = state.notified.Text()
+    })
+    discard gio.MkdirWithParents(gio.PathDirname(path), 448)
+    match gio.FileSetContents(path, bytes.FromText(content)) {
+        Ok: {}
+        Err(problem): { gio.Warning(programName(), "printers: " + problem.Message) }
+    }
+}
+
+fn needsAttention(printer print.Printer, reason String) void {
+    var told = false
+    editPrinters(fn(&state printersState) void capture(printer, reason, &told) {
+        state.known.Set(printer.Name, printer.Clone())
+        var reasons = notifiedReasons(state.notified, printer.Name)
+        told = reasons.Contains(reason)
+        if told return
+        reasons.Append(text.Copy(reason))
+        discard state.notified.SetStringList("attention", printer.Name, reasons)
+    })
+    if told return
+    saveNotified()
+    const host = currentHost() else { return }
+    const urgent = printer.AttentionReason() != ""
+    const title = i18n.Tr("%s Needs Attention") if urgent else i18n.Tr("%s Is Running Low")
+    const body = i18n.Tr("%s. Printing resumes once fixed on the printer.") if urgent else i18n.Tr("%s. Replace it soon to keep printing.")
+    var notification = sinty.NewAppNotification(i18n.Fill1(title, printer.DisplayName()))
+    notification.Body = i18n.Fill1(body, reason)
+    notification.Icon = printer.Icon()
+    if urgent { notification.Priority = .High }
+    notification.SetDefaultAction("app.open-queue", .Some(sinty.VariantText(printer.Name)))
+    notification.AddButton(i18n.Tr("Open Queue"), "app.open-queue", .Some(sinty.VariantText(printer.Name)))
+    host.Application.SendNotification("printer-" + printer.Name, notification)
+}
+
+fn jobFinished(job print.JobInfo, printer String) void {
+    const host = currentHost() else { return }
+    const id = "job-" + format.I32(job.Id)
+    match job.State {
+        Completed: {
+            var notification = sinty.NewAppNotification(i18n.Tr("Printed"))
+            notification.Body = i18n.Fill2(i18n.Tr("%s on %s"), job.Title, displayName(printer))
+            notification.Icon = iconFor(printer)
+            notification.SetDefaultAction("app.open-queue", .Some(sinty.VariantText(printer)))
+            host.Application.SendNotification(id, notification)
+        }
+        Aborted: notifyFailure(host, id, job, printer)
+        Stopped: notifyFailure(host, id, job, printer)
+        _: {}
+    }
+    const monitor = currentMonitor() else { return }
+    if monitor.HasJobs() return
+    var held = false
+    editPrinters(fn(&state printersState) void capture(&held) {
+        held = state.heldJobs
+        state.heldJobs = false
+    })
+    if held { host.Release() }
+}
+
+fn notifyFailure(host sinty.AppHost, id String, job print.JobInfo, printer String) void {
+    var notification = sinty.NewAppNotification(i18n.Tr("Printing Failed"))
+    notification.Body = i18n.Fill3(i18n.Tr("%s on %s: %s"), job.Title, displayName(printer), jobReason(job))
+    notification.Icon = iconFor(printer)
+    notification.Priority = .High
+    notification.SetDefaultAction("app.open-queue", .Some(sinty.VariantText(printer)))
+    notification.AddButton(i18n.Tr("Open Queue"), "app.open-queue", .Some(sinty.VariantText(printer)))
+    host.Application.SendNotification(id, notification)
+}
+
+/// Says in words why a job did not finish.
+fn jobReason(job print.JobInfo) String {
+    if job.StateMessage != "" return text.Copy(job.StateMessage)
+    var index = 0
+    while index < job.Reasons.Len() {
+        const reason = col.TextAt(job.Reasons, index)
+        index += 1
+        if reason == "none" || reason == "job-completed-with-errors" { continue }
+        if text.StartsWith(reason, "document-format") return i18n.Tr("The printer cannot print this kind of document")
+        if text.StartsWith(reason, "document-password") || text.StartsWith(reason, "document-access") return i18n.Tr("The document is protected")
+        if text.StartsWith(reason, "job-canceled-at-device") return i18n.Tr("Cancelled on the printer")
+        if text.StartsWith(reason, "aborted-by-system") return i18n.Tr("Print service stopped the job")
+        return print.Humanize(reason)
+    }
+    i18n.Tr("The printer did not finish the document")
+}
+
+fn main(args [String]) i32 {
+    i18n.SetLocale(programName(), i18n.ProgramLocaleDirectory())
+    const settled = printersOptions().Settle(args)
+    match settled {
+        Some(status): { return status }
+        None: {}
+    }
+    sinty.RunApp<printersApp>(applicationId(), programName(), i18n.Tr("Printers"), true, args,
+        fn(host sinty.AppHost) printersApp { newPrintersApp(host) })
+}
