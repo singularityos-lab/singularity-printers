@@ -221,6 +221,7 @@ fn printersStarted() bool {
 }
 
 fn startPrinters(host sinty.AppHost) void {
+    host.SetInactivityTimeout(30000)
     const path = gio.BuildFilename3(gio.XdgUserStateDir(), "singularity", "printers-notified.ini")
     match keyfile.Open(path, keyfile.NoFlags()) {
         Ok(loaded): {
