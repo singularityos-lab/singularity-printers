@@ -448,7 +448,7 @@ fn installIntents(host sinty.AppHost) void {
         "{\"type\":\"object\",\"properties\":{\"job\":{\"type\":\"integer\"}},\"required\":[\"job\"]}", .Irreversible,
         fn(call sinty.AgentCall) void capture(host) {
             var arguments = sinty.AgentArguments(call)
-            if !arguments.Has("job") {
+            if !hasArgument(&arguments, "job") {
                 sinty.FailIntent(call, .InvalidArgument, "give the job number from printers_jobs")
                 return
             }
@@ -460,7 +460,7 @@ fn installIntents(host sinty.AppHost) void {
         fn(call sinty.AgentCall) void capture(host) {
             var arguments = sinty.AgentArguments(call)
             const printer = strippedText(&arguments, "printer")
-            const paused = !arguments.Has("paused") || sinty.AgentBool(&arguments, "paused")
+            const paused = !hasArgument(&arguments, "paused") || sinty.AgentBool(&arguments, "paused")
             runIntent(host, call, fn() Result<String, intentProblem> capture($printer, paused) { answerPause(printer, paused) })
         })
     host.AddIntent("printers_set_default", "Make a printer the one used when no printer is chosen.",
@@ -472,10 +472,21 @@ fn installIntents(host sinty.AppHost) void {
         })
 }
 
+fn hasArgument(&arguments tree.Object, key String) bool {
+    const found = arguments.Take(key)
+    match found {
+        Some(value): {
+            arguments.Set(text.Copy(key), $value) else { return false }
+            true
+        }
+        None: false
+    }
+}
+
 fn runPrint(host sinty.AppHost, call sinty.AgentCall) void {
     var arguments = sinty.AgentArguments(call)
     var copies Option<i64> = .None
-    if arguments.Has("copies") { copies = .Some(sinty.AgentNumber(&arguments, "copies", 1, 1, 99)) }
+    if hasArgument(&arguments, "copies") { copies = .Some(sinty.AgentNumber(&arguments, "copies", 1, 1, 99)) }
     const request = printRequest {
         path = strippedText(&arguments, "path")
         printer = strippedText(&arguments, "printer")

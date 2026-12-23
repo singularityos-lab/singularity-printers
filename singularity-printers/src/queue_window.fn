@@ -134,7 +134,7 @@ struct QueueWindow {
 
     fn showError(self, problem print.PrintError) void {
         match problem.Kind {
-            NotAuthorized: self.showMessage(i18n.Fill1(i18n.Tr("Only administrators can change printers. %s"), problem.Message))
+            NotAuthorized: self.showMessage(i18n.Fill1(Tr("Only administrators can change printers. %s"), problem.Message))
             _: self.showMessage(problem.Message)
         }
     }
@@ -183,10 +183,10 @@ struct QueueWindow {
     fn showGone(self) void {
         const name = self.PrinterName()
         if name == "" {
-            self.showMissing(i18n.Tr("No printers. Add one in Settings."))
+            self.showMissing(Tr("No printers. Add one in Settings."))
             return
         }
-        self.showMissing(i18n.Fill1(i18n.Tr("“%s” was removed from this computer."), texts.Replace(name, "_", " ")))
+        self.showMissing(i18n.Fill1(Tr("“%s” was removed from this computer."), texts.Replace(name, "_", " ")))
     }
 
     fn fillMarkers(self, printer print.Printer) void {
@@ -304,7 +304,7 @@ struct QueueWindow {
         match self.pauseBubble {
             Some(bubble): {
                 bubble.SetIconName("media-playback-start-symbolic" if paused else "media-playback-pause-symbolic")
-                bubble.SetTooltipText(i18n.Tr("Resume Printing") if paused else i18n.Tr("Pause Printing"))
+                bubble.SetTooltipText(Tr("Resume Printing") if paused else Tr("Pause Printing"))
             }
             None: {}
         }
@@ -316,24 +316,24 @@ struct QueueWindow {
             banner.SetStyle(.Warning)
             banner.SetIconName("network-offline-symbolic")
             banner.SetTitle(i18n.Fill1(
-                i18n.Tr("Printer offline: no reply from %s. Check that it is on and connected. Queued documents print when it returns."),
+                Tr("Printer offline: no reply from %s. Check that it is on and connected. Queued documents print when it returns."),
                 printer.DeviceUri))
-            banner.SetButtonLabel(i18n.Tr("Check Again"))
+            banner.SetButtonLabel(Tr("Check Again"))
             banner.AsWidget().SetVisible(true)
             return
         }
         if paused {
             banner.SetStyle(.Info)
             banner.SetIconName("media-playback-pause-symbolic")
-            banner.SetTitle(i18n.Tr("Printing paused. Documents stay queued until you resume."))
-            if print.DefaultPrinterBackend().Can(.Pause) { banner.SetButtonLabel(i18n.Tr("Resume")) }
+            banner.SetTitle(Tr("Printing paused. Documents stay queued until you resume."))
+            if print.DefaultPrinterBackend().Can(.Pause) { banner.SetButtonLabel(Tr("Resume")) }
             banner.AsWidget().SetVisible(true)
             return
         }
         if attention != "" {
             banner.SetStyle(.Error)
             banner.SetIconName("dialog-warning-symbolic")
-            banner.SetTitle(i18n.Fill1(i18n.Tr("%s. Printing resumes once fixed on the printer."), attention))
+            banner.SetTitle(i18n.Fill1(Tr("%s. Printing resumes once fixed on the printer."), attention))
             banner.AsWidget().SetVisible(true)
             return
         }
@@ -379,7 +379,7 @@ struct QueueWindow {
         if same && self.queueGroup.RowCount() > 0 return
         self.queueGroup.Clear()
         if jobs.Len() == 0 {
-            const empty = sinty.NewActionRow(i18n.Tr("Nothing Waiting"), i18n.Tr("No documents printing"))
+            const empty = sinty.NewActionRow(Tr("Nothing Waiting"), Tr("No documents printing"))
             empty.SetIconName("document-print-symbolic")
             empty.Row.SetActivatable(false)
             self.queueGroup.AddRow(empty.Row)
@@ -409,7 +409,7 @@ struct QueueWindow {
         if same && group.RowCount() > 0 return
         group.Clear()
         if done.Len() == 0 {
-            const empty = sinty.NewActionRow(i18n.Tr("Nothing Printed Yet"), i18n.Tr("No finished or cancelled documents"))
+            const empty = sinty.NewActionRow(Tr("Nothing Printed Yet"), Tr("No finished or cancelled documents"))
             empty.SetIconName("document-open-recent-symbolic")
             empty.Row.SetActivatable(false)
             group.AddRow(empty.Row)
@@ -432,11 +432,11 @@ struct QueueWindow {
         if print.DefaultPrinterBackend().Can(.HoldJobs) {
             const held = job.State == .Held
             const hold = roundButton("media-playback-start-symbolic" if held else "media-playback-pause-symbolic",
-                i18n.Tr("Resume Document") if held else i18n.Tr("Hold Document"))
+                Tr("Resume Document") if held else Tr("Hold Document"))
             discard hold.OnClicked(fn() void capture(window, id, held) { window.changeJob(id, 2 if held else 1) })
             row.AddSuffix(hold)
         }
-        const cancel = roundButton("process-stop-symbolic", i18n.Tr("Cancel Printing"))
+        const cancel = roundButton("process-stop-symbolic", Tr("Cancel Printing"))
         discard cancel.OnClicked(fn() void capture(window, id) { window.changeJob(id, 0) })
         row.AddSuffix(cancel)
         row
@@ -544,7 +544,7 @@ fn jobSummary(job print.JobInfo) String {
     var parts = texts.NewList()
     if job.State == .Processing && job.PagesTotal > 0 {
         const page = 1 if job.PagesDone < 1 else job.PagesDone
-        const template = texts.Replace(i18n.Tr("Printing page %d of %d"), "%d", "%s")
+        const template = texts.Replace(Tr("Printing page %d of %d"), "%d", "%s")
         parts.Append(i18n.Fill2(template, format.I32(page), format.I32(job.PagesTotal)))
     } else {
         if job.State == .Aborted {
@@ -554,7 +554,7 @@ fn jobSummary(job print.JobInfo) String {
         }
     }
     if job.State == .Completed && job.PagesDone > 0 {
-        parts.Append(texts.Replace(i18n.TrN("%d page", "%d pages", job.PagesDone), "%d", format.I32(job.PagesDone)))
+        parts.Append(texts.Replace(TrN("%d page", "%d pages", job.PagesDone), "%d", format.I32(job.PagesDone)))
     }
     const finished = print.JobFinished(job.State) && job.Completed > 0
     const when = jobTime(job.Completed if finished else job.Created)
@@ -587,7 +587,7 @@ fn roundButton(iconName String, tooltip String) sit.Button {
 /// Builds the queue window of a printer, or of the default one when the name is empty.
 fn NewQueueWindow(host sinty.AppHost, printerName String) QueueWindow {
     const id = sinty.NewStateId()
-    const title = texts.Replace(printerName, "_", " ") if printerName != "" else i18n.Tr("Printers")
+    const title = texts.Replace(printerName, "_", " ") if printerName != "" else Tr("Printers")
     const shell = sinty.NewAppWindowFor(host.Application, title, 520, 640, host.Emitter(), closeCodeOf(id))
     const backend = print.DefaultPrinterBackend()
     queueStates.Edit(fn(&table col.Map<queueState>) void capture(id, printerName) {
@@ -610,8 +610,8 @@ fn NewQueueWindow(host sinty.AppHost, printerName String) QueueWindow {
     const stack = sit.NewStack()
     stack.SetTransitionType(.Crossfade)
 
-    const missing = sinty.NewStatusPage("printer", i18n.Tr("Printer Not Found"), "")
-    const settingsButton = sit.NewButtonWithLabel(i18n.Tr("Printer Settings"))
+    const missing = sinty.NewStatusPage("printer", Tr("Printer Not Found"), "")
+    const settingsButton = sit.NewButtonWithLabel(Tr("Printer Settings"))
     settingsButton.AddCssClass("pill")
     settingsButton.SetHalign(.Center)
     missing.SetChild(.Some(settingsButton.AsWidget()))
@@ -631,7 +631,7 @@ fn NewQueueWindow(host sinty.AppHost, printerName String) QueueWindow {
 
     const errorBanner = sinty.NewBanner("", .Error)
     errorBanner.SetIconName("dialog-warning-symbolic")
-    errorBanner.SetSecondaryLabel(i18n.Tr("Dismiss"))
+    errorBanner.SetSecondaryLabel(Tr("Dismiss"))
     errorBanner.OnSecondaryClicked(fn() void capture(errorBanner) { errorBanner.AsWidget().SetVisible(false) })
     errorBanner.AsWidget().SetMarginTop(12)
     errorBanner.AsWidget().SetVisible(false)
@@ -642,11 +642,11 @@ fn NewQueueWindow(host sinty.AppHost, printerName String) QueueWindow {
     stateBanner.AsWidget().SetVisible(false)
     column.Append(stateBanner.AsWidget())
 
-    const queueGroup = sinty.NewPreferencesGroup(i18n.Tr("Waiting to Print"))
+    const queueGroup = sinty.NewPreferencesGroup(Tr("Waiting to Print"))
     queueGroup.Root.SetMarginTop(18)
     column.Append(queueGroup.Root)
 
-    const suppliesGroup = sinty.NewPreferencesGroup(i18n.Tr("Supplies"))
+    const suppliesGroup = sinty.NewPreferencesGroup(Tr("Supplies"))
     suppliesGroup.Root.SetMarginTop(12)
     const holder = sit.NewBox(.Vertical, 0)
     holder.SetMarginTop(12)
@@ -659,13 +659,13 @@ fn NewQueueWindow(host sinty.AppHost, printerName String) QueueWindow {
     inksRow.SetActivatable(false)
     inksRow.SetChild(holder)
     suppliesGroup.AddRow(inksRow)
-    const noLevelsRow = sinty.NewActionRow(i18n.Tr("No Levels Yet"),
-        i18n.Tr("The printer reports ink or toner after its first job."))
+    const noLevelsRow = sinty.NewActionRow(Tr("No Levels Yet"),
+        Tr("The printer reports ink or toner after its first job."))
     noLevelsRow.SetIconName("printer-symbolic")
     noLevelsRow.Row.SetActivatable(false)
     noLevelsRow.Row.SetVisible(false)
     suppliesGroup.AddRow(noLevelsRow.Row)
-    const lowRow = sinty.NewActionRow("", i18n.Tr("Replace it soon to keep printing."))
+    const lowRow = sinty.NewActionRow("", Tr("Replace it soon to keep printing."))
     lowRow.SetIconName("dialog-warning-symbolic")
     lowRow.Row.SetActivatable(false)
     lowRow.Row.SetVisible(false)
@@ -674,7 +674,7 @@ fn NewQueueWindow(host sinty.AppHost, printerName String) QueueWindow {
 
     var historyGroup Option<sinty.PreferencesGroup> = .None
     if backend.Can(.CompletedJobs) {
-        const history = sinty.NewPreferencesGroup(i18n.Tr("Recently Printed"))
+        const history = sinty.NewPreferencesGroup(Tr("Recently Printed"))
         history.Root.SetMarginTop(12)
         column.Append(history.Root)
         historyGroup = .Some(history)
@@ -689,7 +689,7 @@ fn NewQueueWindow(host sinty.AppHost, printerName String) QueueWindow {
 
     var pauseBubble Option<sit.Button> = .None
     if backend.Can(.Pause) {
-        const bubble = shell.AddBubbleIcon("media-playback-pause-symbolic", i18n.Tr("Pause Printing"), fn() void capture(id) {
+        const bubble = shell.AddBubbleIcon("media-playback-pause-symbolic", Tr("Pause Printing"), fn() void capture(id) {
             withQueueWindow(id, fn(window QueueWindow) void {
                 const paused = window.paused() else { return }
                 window.setPaused(!paused)
@@ -714,7 +714,7 @@ fn NewQueueWindow(host sinty.AppHost, printerName String) QueueWindow {
         pauseBubble = pauseBubble
     }
     queueWindows.Edit(fn(&table col.Map<QueueWindow>) void capture(id, window) { table.Set(format.U64(id), window) })
-    discard shell.AddBubbleIcon("emblem-system-symbolic", i18n.Tr("Printer Settings"), fn() void capture(window) { window.openSettings() })
+    discard shell.AddBubbleIcon("emblem-system-symbolic", Tr("Printer Settings"), fn() void capture(window) { window.openSettings() })
     discard settingsButton.OnClicked(fn() void capture(window) { window.openSettings() })
     stateBanner.OnButtonClicked(fn() void capture(window) {
         const paused = window.paused() else { false }
