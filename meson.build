@@ -74,3 +74,7 @@ configure_file(
   configuration: data_conf,
   install_dir: get_option('sysconfdir') / 'xdg' / 'autostart'
 )
+
+install_subdir('guide/C',
+  install_dir: get_option('datadir') / 'singularity' / 'help'
+)
