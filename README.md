@@ -2,9 +2,9 @@
 
 > [!IMPORTANT]
 > Report bugs and request features in the
-> [Singularity Desktop tracker](https://github.com/singularityos-lab/singularity-desktop/issues/new/choose).
+> [Sinty Desktop tracker](https://github.com/singularityos-lab/singularity-desktop/issues/new/choose).
 
-Printers for the [Singularity Desktop Environment](https://github.com/singularityos-lab): follow print jobs and printer alerts.
+Printers for the [Sinty Desktop Environment](https://github.com/singularityos-lab): follow print jobs and printer alerts.
 
 ## Requirements
 
