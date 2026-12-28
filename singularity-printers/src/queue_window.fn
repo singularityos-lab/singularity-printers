@@ -377,7 +377,7 @@ struct QueueWindow {
             state.queueSignature = text.Copy(signature)
         })
         if same && self.queueGroup.RowCount() > 0 return
-        self.queueGroup.Clear()
+        self.queueGroup.EndRows()
         if jobs.Len() == 0 {
             const empty = sinty.NewActionRow(Tr("Nothing Waiting"), Tr("No documents printing"))
             empty.SetIconName("document-print-symbolic")
@@ -407,7 +407,7 @@ struct QueueWindow {
             state.historySignature = text.Copy(signature)
         })
         if same && group.RowCount() > 0 return
-        group.Clear()
+        group.EndRows()
         if done.Len() == 0 {
             const empty = sinty.NewActionRow(Tr("Nothing Printed Yet"), Tr("No finished or cancelled documents"))
             empty.SetIconName("document-open-recent-symbolic")
