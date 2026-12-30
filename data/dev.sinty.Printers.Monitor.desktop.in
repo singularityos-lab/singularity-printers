@@ -1,7 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Printer Alerts
+Name[es]=Avisos de impresoras
+Name[it]=Avvisi delle stampanti
 Comment=Tells when a printer runs out of paper, jams or runs low on ink
+Comment[es]=Avisa cuando una impresora se queda sin papel, se atasca o tiene poca tinta
+Comment[it]=Avvisa quando una stampante finisce la carta, si inceppa o sta finendo l'inchiostro
 Exec=@bindir@/singularity-printers --background
 Icon=dev.sinty.Printers
 NoDisplay=true

@@ -1,0 +1,156 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-printers\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%d page"
+msgid_plural "%d pages"
+msgstr[0] "%d página"
+msgstr[1] "%d páginas"
+
+#, c-format
+msgid "%s Is Running Low"
+msgstr "%s se está agotando"
+
+#, c-format
+msgid "%s Needs Attention"
+msgstr "%s necesita atención"
+
+#, c-format
+msgid "%s on %s"
+msgstr "%s: %s"
+
+#, c-format
+msgid "%s on %s: %s"
+msgstr "%s en %s: %s"
+
+#, c-format
+msgid "%s. Printing resumes once fixed on the printer."
+msgstr "%s. La impresión continúa cuando se resuelva en la impresora."
+
+#, c-format
+msgid "%s. Replace it soon to keep printing."
+msgstr "%s. Cámbialo pronto para seguir imprimiendo."
+
+msgid "Cancel Printing"
+msgstr "Cancelar la impresión"
+
+msgid "Cancelled on the printer"
+msgstr "Cancelado en la impresora"
+
+msgid "Check Again"
+msgstr "Comprobar de nuevo"
+
+msgid "Dismiss"
+msgstr "Descartar"
+
+msgid "Hold Document"
+msgstr "Retener documento"
+
+msgid "No Levels Yet"
+msgstr "Aún no hay niveles"
+
+msgid "No documents printing"
+msgstr "Ningún documento imprimiéndose"
+
+msgid "No finished or cancelled documents"
+msgstr "Ningún documento terminado o cancelado"
+
+msgid "No printers. Add one in Settings."
+msgstr "No hay impresoras. Añade una en Configuración."
+
+msgid "Nothing Printed Yet"
+msgstr "Aún no se ha impreso nada"
+
+msgid "Nothing Waiting"
+msgstr "Nada en espera"
+
+#, c-format
+msgid "Only administrators can change printers. %s"
+msgstr "Solo los administradores pueden cambiar las impresoras. %s"
+
+msgid "Open Queue"
+msgstr "Abrir cola"
+
+msgid "PRINTER"
+msgstr "IMPRESORA"
+
+msgid "Pause Printing"
+msgstr "Pausar la impresión"
+
+msgid "Print service stopped the job"
+msgstr "El servicio de impresión detuvo el trabajo"
+
+msgid "Printed"
+msgstr "Impreso"
+
+msgid "Printer Not Found"
+msgstr "Impresora no encontrada"
+
+msgid "Printer Settings"
+msgstr "Configuración de la impresora"
+
+#, c-format
+msgid "Printer offline: no reply from %s. Check that it is on and connected. Queued documents print when it returns."
+msgstr "Impresora sin conexión: %s no responde. Comprueba que esté encendida y conectada. Los documentos en cola se imprimen cuando vuelva."
+
+msgid "Printers"
+msgstr "Impresoras"
+
+msgid "Printing Failed"
+msgstr "Error de impresión"
+
+#, c-format
+msgid "Printing page %d of %d"
+msgstr "Imprimiendo la página %d de %d"
+
+msgid "Printing paused. Documents stay queued until you resume."
+msgstr "Impresión en pausa. Los documentos quedan en cola hasta que la reanudes."
+
+msgid "Recently Printed"
+msgstr "Impresos recientemente"
+
+msgid "Replace it soon to keep printing."
+msgstr "Cámbialo pronto para seguir imprimiendo."
+
+msgid "Resume"
+msgstr "Reanudar"
+
+msgid "Resume Document"
+msgstr "Reanudar documento"
+
+msgid "Resume Printing"
+msgstr "Reanudar la impresión"
+
+msgid "Show the queue of a printer"
+msgstr "Mostrar la cola de una impresora"
+
+msgid "Supplies"
+msgstr "Consumibles"
+
+msgid "The document is protected"
+msgstr "El documento está protegido"
+
+msgid "The printer cannot print this kind of document"
+msgstr "La impresora no puede imprimir este tipo de documento"
+
+msgid "The printer did not finish the document"
+msgstr "La impresora no terminó el documento"
+
+msgid "The printer reports ink or toner after its first job."
+msgstr "La impresora informa de la tinta o el tóner después del primer trabajo."
+
+msgid "Waiting to Print"
+msgstr "A la espera de imprimir"
+
+msgid "Watch printers and tell when one needs attention"
+msgstr "Vigilar las impresoras y avisar cuando una necesite atención"
+
+#, c-format
+msgid "“%s” was removed from this computer."
+msgstr "Se quitó «%s» de este equipo."

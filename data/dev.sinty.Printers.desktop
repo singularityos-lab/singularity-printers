@@ -1,12 +1,18 @@
 [Desktop Entry]
 Name=Printers
+Name[es]=Impresoras
+Name[it]=Stampanti
 Comment=Follow print jobs and printer alerts
+Comment[es]=Sigue los trabajos y avisos de las impresoras
+Comment[it]=Segui le stampe e gli avvisi delle stampanti
 Exec=singularity-printers
 Icon=dev.sinty.Printers
 Terminal=false
 Type=Application
 Categories=Settings;HardwareSettings;Printing;
 Keywords=printer;print;queue;ink;toner;job;
+Keywords[es]=impresora;imprimir;cola;tinta;tóner;trabajo;
+Keywords[it]=stampante;stampa;coda;inchiostro;toner;lavoro;
 StartupWMClass=dev.sinty.Printers
 DBusActivatable=true
 NoDisplay=true
